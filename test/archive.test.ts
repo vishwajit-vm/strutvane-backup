@@ -94,6 +94,7 @@ describe('archive writer and reader', () => {
         entries: written,
       }),
       keyring.current,
+      ID,
     ))
       chunks.push(c)
     const received = new Map<string, Buffer[]>()
@@ -132,6 +133,7 @@ describe('archive writer and reader', () => {
         entries(),
         () => honestManifest(ID, []),
         keyring.current,
+        ID,
       )) {
         // drain
       }

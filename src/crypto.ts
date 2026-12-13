@@ -4,8 +4,10 @@
  * This is the STREAM construction (Hoang, Reyhanitabar, Rogaway, Vizár, 2015), as used by age and
  * Tink, over AES-256-GCM:
  *
- * - a 56-byte header (magic, version, algorithm, compression, chunk size, key id, random salt) that
- *   is the additional authenticated data of **every** chunk, so changing any header byte fails;
+ * - a 56-byte header (magic, version, algorithm, compression, chunk size, key id, random salt) that,
+ *   followed by the archive id (UTF-8), is the additional authenticated data of **every** chunk:
+ *   changing any header byte fails, and so does reading the archive under another name (a copy
+ *   of a real archive stored under a later name fails at its first chunk);
  * - a fresh file key per archive, `HKDF-SHA256(backup key, salt, "strutvane-backup:v1:archive")`,
  *   so counter nonces never repeat under one key;
  * - chunks of at most {@link CHUNK_SIZE} plaintext bytes, nonce = 11-byte big-endian counter ‖ a
@@ -113,26 +115,33 @@ function nonce(counter: bigint, final: boolean): Buffer {
   return bytes
 }
 
+/** The additional authenticated data of every chunk: the header, then the archive id. */
+function aad(head: Buffer, id: string): Buffer {
+  return Buffer.concat([head, Buffer.from(id, 'utf8')])
+}
+
 /**
- * Encrypt a byte stream into an archive (header, then sealed chunks).
+ * Encrypt a byte stream into an archive (header, then sealed chunks) stored as archive `id`.
  *
  * @example
- * for await (const bytes of encryptStream(gzipped, keyring.current)) upload(bytes)
+ * for await (const bytes of encryptStream(gzipped, keyring.current, id)) upload(bytes)
  */
 export async function* encryptStream(
   source: AsyncIterable<Uint8Array>,
   key: BackupKey,
+  id: string,
 ): AsyncGenerator<Buffer> {
   const salt = randomBytes(SALT_BYTES)
   const head = header(key, salt)
   const derived = fileKey(key, salt)
+  const additional = aad(head, id)
   yield head
   let counter = 0n
   const seal = (plain: Buffer, final: boolean): Buffer => {
     const cipher = createCipheriv('aes-256-gcm', derived, nonce(counter, final), {
       authTagLength: TAG_BYTES,
     })
-    cipher.setAAD(head)
+    cipher.setAAD(additional)
     const out = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()])
     counter += 1n
     return out
@@ -164,27 +173,33 @@ export async function* encryptStream(
  * `maxBytes` of ciphertext).
  *
  * @example
- * for await (const plain of decryptStream(download, keyring, { maxBytes })) gunzip.write(plain)
+ * for await (const plain of decryptStream(download, keyring, { maxBytes, id })) gunzip.write(plain)
  */
 export async function* decryptStream(
   source: AsyncIterable<Uint8Array>,
   keyring: BackupKeyring,
-  limits: { readonly maxBytes: number },
+  limits: { readonly maxBytes: number; readonly id: string },
   onHeader?: (header: ArchiveHeader) => void,
 ): AsyncGenerator<Buffer> {
   let buffered: Buffer = Buffer.alloc(0)
   let total = 0
   let head: ArchiveHeader | undefined
   let derived: Buffer | undefined
+  let additional: Buffer | undefined
   let counter = 0n
   const sealed = CHUNK_SIZE + TAG_BYTES
   const open = (bytes: Buffer, final: boolean): Buffer => {
-    if (head === undefined || derived === undefined || bytes.length < TAG_BYTES)
+    if (
+      head === undefined ||
+      derived === undefined ||
+      additional === undefined ||
+      bytes.length < TAG_BYTES
+    )
       throw new BackupError('backup_archive_tampered', 'The archive is truncated.')
     const decipher = createDecipheriv('aes-256-gcm', derived, nonce(counter, final), {
       authTagLength: TAG_BYTES,
     })
-    decipher.setAAD(head.bytes)
+    decipher.setAAD(additional)
     decipher.setAuthTag(bytes.subarray(bytes.length - TAG_BYTES))
     try {
       const plain = Buffer.concat([
@@ -196,7 +211,9 @@ export async function* decryptStream(
     } catch {
       throw new BackupError(
         'backup_archive_tampered',
-        `Chunk ${counter} of the archive failed authentication.`,
+        counter === 0n
+          ? 'Chunk 0 of the archive failed authentication: it is damaged, or stored under another name than it was made as.'
+          : `Chunk ${counter} of the archive failed authentication.`,
       )
     }
   }
@@ -222,6 +239,7 @@ export async function* decryptStream(
         )
       onHeader?.(head)
       derived = fileKey(key, head.salt)
+      additional = aad(head.bytes, limits.id)
       buffered = buffered.subarray(HEADER_BYTES)
     }
     // A chunk is non-final only if more bytes follow it: keep at least one byte of lookahead.

@@ -94,7 +94,7 @@ export const installer: DevkitInstaller = {
     await ctx.app.removeConfig(CONFIG)
     await ctx.env.remove(REMOVABLE_ENV_KEYS)
     ctx.log.info(
-      `Kept ${CONFIG_PATH}, BACKUP_KEY, BACKUP_PREVIOUS_KEYS and every archive: without the keys the archives can't be read. Remove them yourself if you no longer need them.`,
+      `Removed ${REMOVABLE_ENV_KEYS.join(', ')} from .env. Kept ${CONFIG_PATH}, BACKUP_KEY, BACKUP_PREVIOUS_KEYS and every archive: without the keys the archives can't be read. Remove them yourself if you no longer need them.`,
     )
   },
 }

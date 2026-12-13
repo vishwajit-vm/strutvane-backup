@@ -13,7 +13,7 @@
  *
  * @module
  */
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -21,7 +21,7 @@ import type { StorageManager } from '@strutvane/framework'
 import type { Logger, StorageDisk } from '@strutvane/framework/contracts'
 import { archiveStream, type EntrySink, type ReadArchiveOptions, readArchive } from './archive.ts'
 import { Channel } from './channel.ts'
-import { type ArchiveHeader, HEADER_BYTES, parseHeader } from './crypto.ts'
+import { type ArchiveHeader, CHUNK_SIZE, decryptStream, HEADER_BYTES, TAG_BYTES } from './crypto.ts'
 import type { DatabaseEngineDriver, DrillCheck, Dump, EngineContext } from './database/engine.ts'
 import { mysqlEngine } from './database/mysql.ts'
 import { pgsqlEngine } from './database/pgsql.ts'
@@ -469,7 +469,7 @@ export class BackupManager {
         return manifest
       }
       const body = Readable.toWeb(
-        Readable.from(archiveStream(entries(), finish, keyring.current)),
+        Readable.from(archiveStream(entries(), finish, keyring.current, archiveId)),
       ) as unknown as ReadableStream<Uint8Array>
       wrote = true
       written = key
@@ -648,10 +648,21 @@ export class BackupManager {
     const { own } = await this.#archives(keyring)
     const { keep, remove } = selectForDeletion(own, this.#options.settings.retention)
     if (options.dryRun === true) return { deleted: remove, kept: keep }
-    // Deleting is only safe when what is kept is real: the newest kept archive must at least
-    // start like one of ours (header, key id). A file planted with a good-looking name is not.
-    const newest = keep[0]
-    if (remove.length > 0 && newest !== undefined) await this.#checkHeader(disk, newest, keyring)
+    // Deleting is only safe when what is kept is real: every kept archive must authenticate its
+    // start under its own name. Planted files or renamed copies of real archives would otherwise
+    // take the retention slots of the real archives, which would then be deleted.
+    if (remove.length > 0)
+      for (const archive of keep)
+        try {
+          await this.#authenticateStart(disk, archive, keyring)
+        } catch (error) {
+          const failure = asBackupError(error, 'backup_archive_invalid')
+          throw new BackupError(
+            'backup_archive_invalid',
+            `Nothing was deleted: the archive ${archive.id}, which retention would keep, is not a readable archive of this app (${failure.code}).`,
+            { cause: error },
+          )
+        }
     const deleted: ArchiveInfo[] = []
     for (const archive of remove) {
       try {
@@ -673,40 +684,52 @@ export class BackupManager {
     return { deleted, kept: keep }
   }
 
-  /** Read only the header of `archive` and check it is one of ours (`backup_archive_invalid`). */
-  async #checkHeader(
+  /**
+   * Authenticate the start of `archive` (its header and first chunk, at most ~64 KiB): it must
+   * be made with the key its name says, under exactly this name (the id is authenticated with
+   * every chunk). A planted file, or a copy of a real archive under another name, fails.
+   */
+  async #authenticateStart(
     disk: StorageDisk,
     archive: ArchiveInfo,
     keyring: BackupKeyring,
   ): Promise<void> {
-    const refuse = (why: string): BackupError =>
-      new BackupError(
-        'backup_archive_invalid',
-        `Nothing was deleted: the newest archive ${archive.id} ${why}.`,
-      )
-    let head = Buffer.alloc(0)
+    const limit = HEADER_BYTES + CHUNK_SIZE + TAG_BYTES + 1
+    let stream: ReadableStream<Uint8Array>
     try {
-      const reader = (await disk.get(archive.key)).getReader()
-      try {
-        while (head.length < HEADER_BYTES) {
-          const { done, value } = await reader.read()
-          if (done) break
-          head = Buffer.concat([head, value])
-        }
-      } finally {
-        await reader.cancel().catch(() => undefined)
-      }
+      stream = await disk.get(archive.key)
     } catch (error) {
       throw asBackupError(error, 'backup_storage_failed')
     }
-    let header: ArchiveHeader
-    try {
-      header = parseHeader(head)
-    } catch {
-      throw refuse('is not a backup archive')
+    const reader = stream.getReader()
+    // Enough for chunk 0 to count as non-final (one byte of lookahead), never more.
+    async function* start(): AsyncGenerator<Uint8Array> {
+      let read = 0
+      while (read < limit) {
+        const { done, value } = await reader.read()
+        if (done) return
+        const part = value.subarray(0, limit - read)
+        read += part.length
+        yield part
+      }
     }
-    if (header.keyId.toString('hex') !== archive.keyId || keyring.byId(header.keyId) === undefined)
-      throw refuse('was not made with the key its name says')
+    try {
+      for await (const _ of decryptStream(
+        start(),
+        keyring,
+        { maxBytes: limit, id: archive.id },
+        (header) => {
+          if (header.keyId.toString('hex') !== archive.keyId)
+            throw new BackupError(
+              'backup_archive_mismatch',
+              `The archive ${archive.id} names key ${archive.keyId} but was made with another.`,
+            )
+        },
+      ))
+        break
+    } finally {
+      await reader.cancel().catch(() => undefined)
+    }
   }
 
   /**
@@ -1002,7 +1025,8 @@ export class BackupManager {
 
   /**
    * Decrypt an archive into a new folder, for a manual recovery (RFC §8): plain files
-   * only, every path checked to stay inside the folder, nothing overwritten.
+   * only, every path checked to stay inside the folder, nothing overwritten. On any failure the
+   * folder (which this call created) is removed again, so no partial plaintext stays behind.
    *
    * @example
    * await manager.extract(id, '/srv/recovery/2026-12-13')
@@ -1014,27 +1038,33 @@ export class BackupManager {
   ): Promise<{ readonly archive: ArchiveInfo; readonly folder: string; readonly entries: number }> {
     const root = resolve(this.#options.basePath, to)
     await prepareEmptyFolder(root)
-    const keyring = this.#keyring()
-    const archive = await this.#find(keyring, id)
-    const signal = this.#signal(options.signal)
-    const pass = await this.#verifyPass(archive, keyring, signal)
     let entries = 0
-    const open: { close(): Promise<void> }[] = []
+    const handles: { close(): Promise<void> }[] = []
     try {
+      const keyring = this.#keyring()
+      const archive = await this.#find(keyring, id)
+      const signal = this.#signal(options.signal)
+      const pass = await this.#verifyPass(archive, keyring, signal)
       await this.#read(archive, keyring, signal, {
         pass,
         onEntry: async (entry) => {
           const sink = await openInside(root, entry.path)
-          open.push(sink)
+          handles.push(sink)
           entries += 1
           return sink
         },
       })
+      return { archive, folder: root, entries }
+    } catch (error) {
+      // Close every handle first (a failure mid-entry leaves its file open; Windows cannot
+      // delete an open file), then remove the folder: it is new, made by this call.
+      for (const sink of handles) await sink.close().catch(() => undefined)
+      handles.length = 0
+      await rm(root, { recursive: true, force: true }).catch(() => undefined)
+      throw error
     } finally {
-      // A failure in the middle of an entry leaves its file open: close every handle.
-      for (const sink of open) await sink.close().catch(() => undefined)
+      for (const sink of handles) await sink.close().catch(() => undefined)
     }
-    return { archive, folder: root, entries }
   }
 
   /**
@@ -1105,8 +1135,15 @@ export class BackupManager {
   async health(): Promise<HealthReport> {
     const problems: string[] = []
     let archives: ArchiveInfo[] = []
+    let startProblem: string | undefined
     try {
-      archives = await this.list()
+      const keyring = this.#keyring()
+      archives = (await this.#archives(keyring)).own
+      const first = archives[0]
+      if (first !== undefined)
+        await this.#authenticateStart(this.#disk(), first, keyring).catch((error: unknown) => {
+          startProblem = `the newest archive ${first.id} is not a readable archive of this app (${asBackupError(error, 'backup_archive_invalid').code})`
+        })
     } catch (error) {
       problems.push(
         `the backups cannot be listed (${asBackupError(error, 'backup_storage_failed').code})`,
@@ -1115,6 +1152,7 @@ export class BackupManager {
     const { status, readable } = await this.#readStatus()
     const now = this.#options.now()
     const monitor = this.#options.settings.monitor
+    if (startProblem !== undefined) problems.push(startProblem)
     if (!readable) problems.push('status.json is unreadable or malformed')
     const future = [status.lastRun?.at, status.lastDrill?.at].some(
       (at) => at !== undefined && Date.parse(at) > now + FUTURE_SKEW_MS,

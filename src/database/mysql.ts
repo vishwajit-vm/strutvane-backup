@@ -12,9 +12,10 @@
  * - **Client hardening** for every load of a dump (drill and restore): `--binary-mode` (in batch
  *   mode the client then runs no client commands such as `\!` or `\T`, only `delimiter`) and
  *   `--local-infile=0` (`LOAD DATA LOCAL` can't read the app host's files).
- * - **Drill role (production):** the drill user must not see the app's database and must not have
- *   `SUPER`, `FILE` or `CREATE USER`, because a dump is SQL and MySQL lets one connection write to
- *   any database it has rights on.
+ * - **Drill role (production):** the drill user must have no roles, see no database but drill
+ *   databases, and hold none of `SUPER`, `FILE`, `CREATE USER` or the definer privileges (a
+ *   `DEFINER=root` routine would run as root), because a dump is SQL and MySQL lets one
+ *   connection write to any database it has rights on.
  * - **Restore:** the dump through `mysql` into the app's database. Not transactional (DDL commits
  *   on MySQL): the README says to restore into an empty database when in doubt.
  *
@@ -94,22 +95,21 @@ export function mysqlConnection(
 export const LOAD_FLAGS: readonly string[] = ['--binary-mode', '--local-infile=0']
 
 /**
- * The drill user's reach: `<sees the app database>\t<global SUPER/FILE/CREATE USER grants>`. The
- * app database name goes in as a hex literal, so no quoting is involved.
- *
- * @example
- * roleCheck('shop')
+ * The drill user's reach, as `<roles>\t<visible databases>\t<dangerous global grants>` (counts):
+ * roles granted to it (a dump could `SET ROLE ALL`), databases it can see other than the system
+ * schemas and drill databases, and `SUPER`, `FILE`, `CREATE USER` or a definer privilege.
  */
-export function roleCheck(appDatabase: string): string {
-  const hex = Buffer.from(appDatabase, 'utf8').toString('hex')
-  return `/* strutvane-backup: drill role check */
+export const ROLE_CHECK = `/* strutvane-backup: drill role check */
 SELECT
-  (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ${hex === '' ? "''" : `CONVERT(0x${hex} USING utf8mb4)`}),
+  (SELECT COUNT(*) FROM information_schema.APPLICABLE_ROLES),
+  (SELECT COUNT(*) FROM information_schema.SCHEMATA
+     WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema')
+       AND SCHEMA_NAME NOT LIKE 'strutvane!_drill!_%' ESCAPE '!'),
   (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
-     WHERE PRIVILEGE_TYPE IN ('SUPER', 'FILE', 'CREATE USER')
+     WHERE PRIVILEGE_TYPE IN ('SUPER', 'FILE', 'CREATE USER', 'SET_USER_ID', 'SET_ANY_DEFINER',
+                              'ALLOW_NONEXISTENT_DEFINER', 'SET USER')
        AND GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), ''''));
 `
-}
 
 function quote(name: string): string {
   return `\`${name.replaceAll('`', '``')}\``
@@ -194,13 +194,11 @@ export const mysqlEngine: DatabaseEngineDriver = {
         stdin: text(statement),
       })
     if (context.checkDrillRole === true) {
-      const [sees = '', grants = ''] = (await sql(roleCheck(context.target.database ?? '')))
-        .trim()
-        .split('\t')
-      if (sees.trim() !== '0' || grants.trim() !== '0')
+      const counts = (await sql(ROLE_CHECK)).trim().split('\t')
+      if (counts.length !== 3 || counts.some((count) => count.trim() !== '0'))
         throw new BackupError(
           'backup_invalid_config',
-          "In production the drill user must not see the app's database or hold SUPER, FILE or CREATE USER: the archive's SQL runs as that user. Set BACKUP_DRILL_DB_URL to a user with rights on `strutvane\\_drill\\_%`.* only (README: Drills).",
+          "In production the drill user must have no roles, see no database but drill databases, and hold no SUPER, FILE, CREATE USER or definer privilege: the archive's SQL runs as that user. Set BACKUP_DRILL_DB_URL to a user with rights on `strutvane\\_drill\\_%`.* only (README: Drills).",
         )
     }
     await sql(`CREATE DATABASE ${quote(name)} CHARACTER SET utf8mb4;`)

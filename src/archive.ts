@@ -121,18 +121,20 @@ export async function* frameEntries(
 }
 
 /**
- * The encrypted archive bytes for some entries: frame → gzip → encrypt.
+ * The encrypted archive bytes for some entries: frame → gzip → encrypt, bound to archive `id`
+ * (the id is authenticated with every chunk, and must also be the manifest's).
  *
  * @example
- * await disk.put(key, Readable.toWeb(Readable.from(archiveStream(entries, finish, keyring.current))))
+ * await disk.put(key, Readable.toWeb(Readable.from(archiveStream(entries, finish, keyring.current, id))))
  */
 export function archiveStream(
   entries: AsyncIterable<ArchiveEntry>,
   finish: (written: readonly ManifestEntry[]) => Manifest,
   key: BackupKey,
+  id: string,
 ): AsyncIterable<Buffer> {
   const gzipped = through(frameEntries(entries, finish), createGzip())
-  return encryptStream(gzipped, key)
+  return encryptStream(gzipped, key, id)
 }
 
 /**

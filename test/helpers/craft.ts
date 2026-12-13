@@ -92,19 +92,30 @@ export function innerBytes(
   return Buffer.concat(parts)
 }
 
-/** Encrypt plaintext bytes into an archive with the keyring's current key. */
-export async function seal(keyring: BackupKeyring, plain: Buffer): Promise<Buffer> {
+/** The archive id test archives are made as, unless a test names one. */
+export const TEST_ID = '2026-12-13-013000-0123456789abcdef'
+
+/** Encrypt plaintext bytes into an archive with the keyring's current key, as archive `id`. */
+export async function seal(
+  keyring: BackupKeyring,
+  plain: Buffer,
+  id: string = TEST_ID,
+): Promise<Buffer> {
   async function* source(): AsyncGenerator<Buffer> {
     yield plain
   }
   const out: Buffer[] = []
-  for await (const piece of encryptStream(source(), keyring.current)) out.push(piece)
+  for await (const piece of encryptStream(source(), keyring.current, id)) out.push(piece)
   return Buffer.concat(out)
 }
 
 /** gzip + encrypt inner bytes. */
-export function craft(keyring: BackupKeyring, inner: Buffer): Promise<Buffer> {
-  return seal(keyring, gzipSync(inner))
+export function craft(
+  keyring: BackupKeyring,
+  inner: Buffer,
+  id: string = TEST_ID,
+): Promise<Buffer> {
+  return seal(keyring, gzipSync(inner), id)
 }
 
 /** Feed bytes in small pieces (as a network download would). */

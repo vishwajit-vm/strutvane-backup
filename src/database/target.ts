@@ -259,7 +259,10 @@ function caPath(value: string | undefined, basePath: string): string | undefined
   return isAbsolute(value) ? value : resolve(basePath, value)
 }
 
-/** A URL's parts win over the discrete settings; what it leaves out keeps the base value. */
+/**
+ * A URL's parts win over the discrete settings; what it leaves out keeps the base value, except the
+ * socket (dropped when the URL names a host) and the password (kept only for the same user).
+ */
 function withUrl(
   base: DatabaseTarget,
   url: string,
@@ -269,13 +272,19 @@ function withUrl(
   const parts = parseDatabaseUrl(url, variable)
   const database = parts.database || base.database
   checkDatabaseName(database, variable)
+  const username = parts.username ?? base.username
+  // A URL that names a host goes there: the base's socket would win over the host in the tools'
+  // settings, so TLS would be judged for one place while the connection went to another.
+  const { socket, ...rest } = base
   return {
-    ...base,
+    ...rest,
+    ...(parts.host ? {} : { socket }),
     host: parts.host || base.host,
     port: parts.port ?? base.port,
     database,
-    username: parts.username ?? base.username,
-    password: parts.password ?? base.password,
+    username,
+    // Another user's password is never sent along: only the same user keeps the base password.
+    password: parts.password ?? (username === base.username ? base.password : undefined),
     sslMode,
   }
 }

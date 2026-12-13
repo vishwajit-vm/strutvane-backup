@@ -10,15 +10,16 @@ import { describe, expect, it } from 'vitest'
 import { CHUNK_SIZE, decryptStream, HEADER_BYTES, parseHeader, TAG_BYTES } from '../src/crypto.ts'
 import { isBackupError } from '../src/errors.ts'
 import { backupKeyring } from '../src/keys.ts'
-import { pieces, seal, testKeyring } from './helpers/craft.ts'
+import { pieces, seal, TEST_ID, testKeyring } from './helpers/craft.ts'
 
 async function open(
   bytes: Buffer,
   keyring = testKeyring().keyring,
   maxBytes = 1e9,
+  id = TEST_ID,
 ): Promise<Buffer> {
   const out: Buffer[] = []
-  for await (const piece of decryptStream(pieces(bytes), keyring, { maxBytes })) out.push(piece)
+  for await (const piece of decryptStream(pieces(bytes), keyring, { maxBytes, id })) out.push(piece)
   return Buffer.concat(out)
 }
 
@@ -170,7 +171,10 @@ describe('encryptStream / decryptStream', () => {
           for (const [index, mask] of flips) bad[index] = (bad[index] ?? 0) ^ mask
           const yielded: Buffer[] = []
           try {
-            for await (const piece of decryptStream(pieces(bad), keyring, { maxBytes: 1e9 }))
+            for await (const piece of decryptStream(pieces(bad), keyring, {
+              maxBytes: 1e9,
+              id: TEST_ID,
+            }))
               yielded.push(piece)
           } catch (error) {
             expect(isBackupError(error)).toBe(true)

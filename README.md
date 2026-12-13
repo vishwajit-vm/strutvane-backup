@@ -16,7 +16,7 @@ npm install @strutvane/backup
 node strut install:backup      # config/backup.ts, a generated BACKUP_KEY in .env, the provider
 ```
 
-The installer writes `config/backup.ts`, adds `BACKUP_KEY` (a fresh key, in `.env` only), `BACKUP_PREVIOUS_KEYS`, `BACKUP_DISK` and `BACKUP_ALLOW_RESTORE=false`, and lists `BackupServiceProvider` in `bootstrap/providers.ts`. Running it twice changes nothing, and it never replaces an existing `BACKUP_KEY`.
+The installer writes `config/backup.ts`, adds `BACKUP_KEY` (a fresh key, in `.env` only), `BACKUP_PREVIOUS_KEYS`, `BACKUP_DISK` and `BACKUP_ALLOW_RESTORE=false`, and the optional `BACKUP_DB_URL` and `BACKUP_DRILL_DB_URL` (empty), and lists `BackupServiceProvider` in `bootstrap/providers.ts`. Running it twice changes nothing, and it never replaces an existing `BACKUP_KEY`. Uninstalling removes `BACKUP_DISK`, `BACKUP_ALLOW_RESTORE`, `BACKUP_DB_URL` and `BACKUP_DRILL_DB_URL` from `.env` (note them first if you set the URLs), and keeps `BACKUP_KEY`, `BACKUP_PREVIOUS_KEYS`, the config file and every archive.
 
 > **Copy `BACKUP_KEY` somewhere safe, away from this server, now** (a password manager or a vault). Every archive is encrypted with it; without it no backup can be restored, and the day you need a backup is usually the day the server and its `.env` are gone.
 
@@ -83,7 +83,9 @@ Generate a key yourself with `node -e "console.log('base64:' + require('node:cry
 
 Like restic's `--keep-daily/--keep-weekly/--keep-monthly`: from newest to oldest, the newest archive of each of the last `daily` days that have archives is kept, and likewise for ISO weeks and months (UTC). An archive kept by any rule stays, and **the newest archive is always kept**, so `backup:clean` can never delete your last backup.
 
-Only files named exactly like archives of **this** app are considered: `<time>-<key id>-<random>.svbak`, where the key id is that of `BACKUP_KEY` or a key in `BACKUP_PREVIOUS_KEYS`, dated no more than an hour ahead. Archives made with another key (another app or environment sharing the bucket) and future-dated names are ignored by `list`, `clean` and the monitor, and logged as a count. Before deleting anything, `clean` checks that the newest archive it keeps really starts like one of this app's archives; otherwise it deletes nothing.
+Only files named exactly like archives of **this** app are considered: `<time>-<key id>-<random>.svbak`, where the key id is that of `BACKUP_KEY` or a key in `BACKUP_PREVIOUS_KEYS`, dated no more than an hour ahead. Archives made with another key (another app or environment sharing the bucket) and future-dated names are ignored by `list`, `clean` and the monitor, and logged as a count. Each archive's name is authenticated with its content (the id is part of every chunk's authenticated data), so a copy of a real archive stored under another name fails at its first chunk. Before deleting anything, `clean` authenticates the start of every archive it keeps; if one fails, it deletes nothing. The monitor does the same for the newest archive.
+
+Archives made with a key that is no longer in `BACKUP_KEY` or `BACKUP_PREVIOUS_KEYS` count as another app's: they are never listed or cleaned (only a warning with their count is logged). Remove a retired key only after its archives have aged out, or delete those archives by hand.
 
 ### PostgreSQL with tenancy: a backup role
 
@@ -103,19 +105,21 @@ A drill restores an archive into a throwaway target and checks it: a temp file f
 
 **A dump is SQL, and a drill runs it.** Anyone who has `BACKUP_KEY` *and* write access to the backup disk can make an archive whose SQL runs with the drill's credentials (and with the restore's, on a restore). So in production a PostgreSQL/MySQL drill never runs on the app's own connection: it needs `BACKUP_DRILL_DB_URL`, and before loading anything it checks that role:
 
-- **PostgreSQL:** not a superuser and no `CREATEROLE` (roles are cluster-wide; a superuser could also run programs on the database host). It needs `CREATEDB`, and `BYPASSRLS` so the checks can count rows of tables with forced row-level security (the role owns nothing in the app's database, so this gives it nothing there):
+- **PostgreSQL:** the role must not be, or be a member of, a superuser or a `CREATEROLE` role, or `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files` (the dump could `SET ROLE` to any role it belongs to; roles are cluster-wide, and those roles can run programs on or read the database host). It must own no database other than drill databases (an owner can alter the app's database from inside a drill), so never reuse the migration owner. It needs `CREATEDB`, and `BYPASSRLS` so the checks can count rows of tables with forced row-level security (the role owns nothing in the app's database, so this gives it nothing there):
 
   ```sql
   CREATE ROLE strutvane_drill LOGIN PASSWORD '…' CREATEDB BYPASSRLS;
   ```
 
   A separate server is better still: `BACKUP_DRILL_DB_URL=postgres://strutvane_drill:…@drill-db:5432/postgres`.
-- **MySQL/MariaDB:** the drill user must not see the app's database at all, and must not hold `SUPER`, `FILE` or `CREATE USER` (one MySQL connection can write to every database it has rights on):
+- **MySQL/MariaDB:** the drill user must have no roles granted (the dump could `SET ROLE ALL`), must see no database except drill databases, and must not hold `SUPER`, `FILE`, `CREATE USER` or a definer privilege (`SET_ANY_DEFINER`, `ALLOW_NONEXISTENT_DEFINER`, `SET_USER_ID`; MariaDB `SET USER`: a `DEFINER=root` routine would run as root). One MySQL connection can write to every database it has rights on:
 
   ```sql
   CREATE USER 'strutvane_drill'@'%' IDENTIFIED BY '…';
   GRANT ALL ON `strutvane\_drill\_%`.* TO 'strutvane_drill'@'%';
   ```
+
+This applies in every environment the package treats as production, `staging` included: a staging drill needs `BACKUP_DRILL_DB_URL` too. In `local`, `development` and `testing` a drill uses the app's own connection.
 
 Every dump is loaded with `--binary-mode --local-infile=0`, so the `mysql`/`mariadb` client runs no client commands (`\!`, `system`, `\T`) and `LOAD DATA LOCAL` can't read files of the app's host. Keep `BACKUP_KEY` as secret as the database password.
 
@@ -137,7 +141,7 @@ The archive is verified completely first, so a damaged or tampered archive chang
 
 The archive is read twice (verify, then restore), and the second read must be the very same archive (same header, same checksums): one replaced on the disk in between fails before its database entry is complete, so the restore tool rolls back. **A restore trusts the archive's SQL** like a drill does (see "Drills").
 
-Without a working app, `backup:extract <id> --to=<new folder>` (on any machine with the package and the key) writes the decrypted entries as plain files: `database/dump.pgdump` for `pg_restore`, `database/dump.sql` for `mysql`, `database/database.sqlite`, and `storage/<disk>/<key>`. The folder must not exist yet: it is created private (0700). The files are **not encrypted**; delete them when done.
+Without a working app, `backup:extract <id> --to=<new folder>` (on any machine with the package and the key) writes the decrypted entries as plain files: `database/dump.pgdump` for `pg_restore`, `database/dump.sql` for `mysql`, `database/database.sqlite`, and `storage/<disk>/<key>`. The folder must not exist yet: it is created private (0700; on Windows it inherits the parent folder's permissions, so pick a private parent). If the extraction fails, the folder is removed again. The files are **not encrypted**; delete them when done.
 
 ## Keys and rotation
 
@@ -172,6 +176,8 @@ Events on the app's event bus (no keys, passwords or contents in any payload): `
 - **No plaintext left behind:** PostgreSQL and MySQL dumps stream straight into the cipher. SQLite's snapshot lives in a private 0700 folder that is removed on success, failure, timeout or Ctrl+C; a failed run deletes its partial archive.
 - **Strict reading:** only plain-file entries with paths of the framework's storage-key grammar (no `..`, no absolute or Windows paths, no links, folders or devices), no duplicates, limits on size and entry count while streaming (a decompression bomb stops at the limit). An archive's name must name the key in its header. `extract` writes only into a folder it creates (0700) and never overwrites or follows an existing file.
 - **Verify, then act, on the same bytes:** restore, drill and extract pin the second read to the first one's header and checksums.
+- **Names bound to content:** the archive id is authenticated with every chunk, so an archive can't be renamed or copied under another name (to game retention or the monitor) without failing.
+- **Connections:** a `BACKUP_DB_URL`/`BACKUP_DRILL_DB_URL` that names a host goes to that host (the app's `DB_SOCKET` is not used), and the app's password is only reused for the same user.
 - **Drills never touch your data:** SQLite drills use temp files; PostgreSQL/MySQL drills use a generated `strutvane_drill_*` database that is dropped afterwards, whatever happened, and in production a separate, checked drill role (see "Drills").
 - **Untrusted disk contents:** `status.json` is checked field by field (a malformed or future-dated one is a monitor problem), and planted archive names are ignored (see "Retention").
 

@@ -10,7 +10,12 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { LOAD_FLAGS, mysqlConnection, programs, roleCheck } from '../src/database/mysql.ts'
+import {
+  LOAD_FLAGS,
+  ROLE_CHECK as MYSQL_ROLE_CHECK,
+  mysqlConnection,
+  programs,
+} from '../src/database/mysql.ts'
 import { checkScript, parseChecks, pgEnv, ROLE_CHECK } from '../src/database/pgsql.ts'
 import { sqliteEngine } from '../src/database/sqlite.ts'
 import { describeTarget, resolveTarget } from '../src/database/target.ts'
@@ -289,7 +294,7 @@ describe('PostgreSQL (stand-in tools)', () => {
     await production(superuser.manager).run()
     await expect(production(superuser.manager).drill()).rejects.toMatchObject({
       code: 'backup_invalid_config',
-      message: expect.stringContaining('superuser'),
+      message: expect.stringContaining('must own no database'),
     })
     expect(calls(superuser.record).some((c) => c.tool === 'createdb')).toBe(false)
     expect(calls(superuser.record).find((c) => c.tool === 'psql')?.script).toBe(ROLE_CHECK)
@@ -421,19 +426,15 @@ describe('MySQL / MariaDB (stand-in tools)', () => {
     await production(privileged.manager).run()
     await expect(production(privileged.manager).drill()).rejects.toMatchObject({
       code: 'backup_invalid_config',
-      message: expect.stringContaining("must not see the app's database"),
+      message: expect.stringContaining('see no database but drill databases'),
     })
     const seen = calls(privileged.record).filter((c) => c.tool === 'mysql')
     expect(seen.map((c) => c.text ?? '').some((t) => t.startsWith('CREATE DATABASE'))).toBe(false)
-    // The app database name reaches the check as a hex literal, never as quoted text.
-    expect(seen[0]?.text).toContain(
-      `CONVERT(0x${Buffer.from('shop').toString('hex')} USING utf8mb4)`,
-    )
+    expect(seen[0]?.text).toBe(MYSQL_ROLE_CHECK)
 
     const limited = await serverApp('mysql', {}, { BACKUP_DRILL_DB_URL: drillUrl })
     await production(limited.manager).run()
     expect((await production(limited.manager).drill()).ok).toBe(true)
-    expect(roleCheck('')).toContain("SCHEMA_NAME = ''")
   })
 
   it('maps TLS modes to each client', () => {

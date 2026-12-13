@@ -58,7 +58,7 @@ if (mode === 'hang') {
   const script = (await readStdin()).toString()
   log({ stdin: script.length, script })
   if (script.includes('drill role check')) {
-    process.stdout.write(mode === 'privileged' ? 'true|false\n' : 'false|false\n')
+    process.stdout.write(mode === 'privileged' ? '1|0\n' : '0|0\n')
     process.exit(0)
   }
   process.stdout.write('table|public.posts|3\ntable|public.users|2\n')
@@ -72,7 +72,7 @@ if (mode === 'hang') {
     text: text.length < 2000 ? text : '',
   })
   if (text.includes('drill role check'))
-    process.stdout.write(mode === 'privileged' ? '1\t0\n' : '0\t0\n')
+    process.stdout.write(mode === 'privileged' ? '0\t1\t0\n' : '0\t0\t0\n')
   else if (text.includes('information_schema')) process.stdout.write('posts\nusers\n')
   else if (text.includes('COUNT(*)')) process.stdout.write('3\n2\n')
 } else if (tool === 'pg_restore') {

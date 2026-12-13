@@ -5,6 +5,7 @@
  * connection URLs, untrusted `status.json`, stderr scrubbing, the production guard, the SQLite
  * swap and disk names.
  */
+import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { StorageDisk } from '@strutvane/framework/contracts'
@@ -89,14 +90,52 @@ describe('an archive swapped between passes', () => {
     await expect(manager.extract(id, to)).rejects.toMatchObject({
       code: 'backup_archive_mismatch',
     })
-    expect(readdirSync(to)).toEqual([])
+    expect(existsSync(to)).toBe(false)
+  })
+
+  it('removes the extract folder when the extraction fails after files were written', async () => {
+    const fx = await backupApp({ settings: { storage: { local: ['docs'] } } })
+    // Incompressible, so the archive spans several chunks and the first files are written
+    // before the cut below.
+    await fx.disk('local').put('docs/big.bin', randomBytes(400_000))
+    const { archive } = await fx.manager.run()
+    let reads = 0
+    let wrote = false
+    const backups = wrap(fx.disk(), {
+      get: async (key: string) => {
+        const stream = await fx.disk().get(key)
+        if (key !== archive.key) return stream
+        reads += 1
+        if (reads === 1) return stream
+        // The extracting pass breaks off half way.
+        const all = Buffer.from(await new Response(stream).arrayBuffer())
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(all.subarray(0, all.length >> 1))
+          },
+          async pull(controller) {
+            // Let the first half reach the folder, then fail the download.
+            for (let i = 0; i < 100 && !wrote; i += 1) {
+              await new Promise((done) => setTimeout(done, 20))
+              wrote = existsSync(to) && readdirSync(to, { recursive: true }).length > 0
+            }
+            controller.error(new Error('connection reset'))
+          },
+        })
+      },
+    })
+    const manager = managerWithDisks(fx, (name) => (name === 'backups' ? backups : fx.disk(name)))
+    const to = join(tempDir(), 'out')
+    await expect(manager.extract(archive.id, to)).rejects.toBeDefined()
+    expect(wrote).toBe(true)
+    expect(existsSync(to)).toBe(false)
   })
 
   it('fails an entry that differs from the verified manifest before its sink is ended', async () => {
     const { keyring } = testKeyring()
     const id = newArchiveId(new Date('2026-12-13T01:30:00Z'), keyring.current.id.toString('hex'))
     const entries = [{ path: 'database/database.sqlite', data: Buffer.from('SQLite format 3') }]
-    const bytes = await craft(keyring, innerBytes(entries, honestManifest(id, entries)))
+    const bytes = await craft(keyring, innerBytes(entries, honestManifest(id, entries)), id)
     const verified = honestManifest(id, [
       { path: 'database/database.sqlite', data: Buffer.from('another') },
     ])
@@ -225,9 +264,42 @@ describe('planted and future-dated names', () => {
       .disk()
       .put(`${fx.manager.folder}/${junk}.svbak`, await bytesOf(fx.disk(), foreign.archive.key))
     await expect(fx.manager.clean()).rejects.toMatchObject({
-      message: expect.stringContaining('was not made with the key its name says'),
+      message: expect.stringMatching(
+        /^Nothing was deleted: the archive .* is not a readable archive/,
+      ),
     })
     expect(await fx.manager.list()).toHaveLength(3)
+  })
+  it('never deletes a real archive because of renamed copies of real archives', async () => {
+    // Write access to the bucket, no key: copy real archives under later names in the same
+    // folder (with our key id), hoping retention keeps the copies and deletes the originals.
+    const fx = await backupApp({ settings: { retention: { daily: 2, weekly: 0, monthly: 0 } } })
+    const ids: string[] = []
+    for (let day = 0; day < 3; day += 1) {
+      fx.clock.set(Date.UTC(2026, 11, 10 + day, 1, 30))
+      ids.push((await fx.manager.run()).archive.id)
+    }
+    const newest = (await fx.manager.list())[0]
+    if (newest === undefined) throw new Error('no archive')
+    const bytes = await bytesOf(fx.disk(), newest.key)
+    for (const hour of ['20', '21', '22'])
+      await fx
+        .disk()
+        .put(
+          `${fx.manager.folder}/2026-12-12-${hour}0000-${newest.keyId}-${'c'.repeat(15)}${hour.at(-1)}.svbak`,
+          bytes,
+        )
+    fx.clock.set(Date.UTC(2026, 11, 12, 23, 0))
+    await expect(fx.manager.clean()).rejects.toMatchObject({
+      code: 'backup_archive_invalid',
+      message: expect.stringContaining('Nothing was deleted'),
+    })
+    const left = (await fx.manager.list()).map((a) => a.id)
+    for (const id of ids) expect(left).toContain(id)
+    // Health does not call a renamed copy a fresh backup.
+    const health = await fx.manager.health()
+    expect(health.ok).toBe(false)
+    expect(health.problems.join('\n')).toMatch(/is not a readable archive of this app/)
   })
 })
 
@@ -255,7 +327,7 @@ describe('restoring files', () => {
         .disk()
         .put(
           `${fx.manager.folder}/${id}.svbak`,
-          await craft(keyring, innerBytes(entries, withVisibility)),
+          await craft(keyring, innerBytes(entries, withVisibility), id),
         )
       return id
     }
@@ -362,6 +434,26 @@ describe('TLS and names for the backup and drill connections', () => {
     expect(
       resolveDrillTarget(source({ BACKUP_DRILL_DB_URL: 'postgres://d@h/x' }), { engine: 'sqlite' }),
     ).toBeUndefined()
+  })
+
+  it('goes where the URL says and sends no other user the app password', () => {
+    const local = { APP_ENV: 'local', DB_SOCKET: '/run/postgresql' }
+    // The URL names a host: the app's socket would otherwise win in the tool's settings.
+    const there = resolveTarget(
+      source({ ...local, BACKUP_DB_URL: 'postgres://app@db.internal:5432/shop?sslmode=require' }),
+    )
+    expect(there.socket).toBeUndefined()
+    expect(there.host).toBe('db.internal')
+    // Same user, no password in the URL: the app's password is kept.
+    expect(there.password).toBe('p')
+    // Another user without a password in the URL: the app's password is not sent along.
+    const other = resolveTarget(
+      source({ ...local, BACKUP_DB_URL: 'postgres://backup@db.internal/shop?sslmode=require' }),
+    )
+    expect(other.username).toBe('backup')
+    expect(other.password).toBeUndefined()
+    // Without BACKUP_DB_URL the app's own socket is used as before.
+    expect(resolveTarget(source(local)).socket).toBe('/run/postgresql')
   })
 
   it('refuses database names a dump tool would read as an option or a connection string', () => {

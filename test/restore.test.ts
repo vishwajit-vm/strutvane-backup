@@ -100,8 +100,10 @@ describe('backup:drill', () => {
       archivePath(fx, second.archive.id),
       readFileSync(archivePath(fx, first.archive.id)),
     )
+    // The id is authenticated with every chunk, so the copy fails at its first chunk.
     await expect(fx.manager.verify(second.archive.id)).rejects.toMatchObject({
-      code: 'backup_archive_mismatch',
+      code: 'backup_archive_tampered',
+      message: expect.stringContaining('stored under another name'),
     })
   })
 })

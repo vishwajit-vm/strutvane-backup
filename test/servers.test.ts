@@ -191,6 +191,23 @@ describe.skipIf(!DOCKER)(`PostgreSQL 18 in Docker (${DOCKER ? 'running' : REASON
         BACKUP_DRILL_DB_URL: drillUrl('postgres', superPassword),
       }).drill(prodRun.archive.id),
     ).rejects.toMatchObject({ code: 'backup_invalid_config', message: /superuser/ })
+    // Reach through roles counts too: a member of a superuser role (SET ROLE inside the dump),
+    // of pg_execute_server_program (COPY … TO PROGRAM), or the owner of another database.
+    psql(`
+        CREATE ROLE boss SUPERUSER NOLOGIN;
+        CREATE ROLE drill_member LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS IN ROLE boss;
+        CREATE ROLE drill_program LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS;
+        GRANT pg_execute_server_program TO drill_program;
+        CREATE ROLE drill_owner LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS;
+        CREATE DATABASE other_app OWNER drill_owner;
+      `)
+    for (const user of ['drill_member', 'drill_program', 'drill_owner'])
+      await expect(
+        inProduction(options, {
+          BACKUP_DRILL_DB_URL: drillUrl(user, backupPassword),
+        }).drill(prodRun.archive.id),
+        user,
+      ).rejects.toMatchObject({ code: 'backup_invalid_config', message: /must own no database/ })
     const limited = await inProduction(options, {
       BACKUP_DRILL_DB_URL: drillUrl('strutvane_drill', backupPassword),
     }).drill(prodRun.archive.id)
@@ -337,6 +354,24 @@ for (const flavour of [
           prodRun.archive.id,
         ),
       ).rejects.toMatchObject({ code: 'backup_invalid_config' })
+      // A role granted but not active (the dump could SET ROLE ALL), or a definer privilege (a
+      // DEFINER=root routine would run as root), is refused too.
+      const definer = flavour.engine === 'mariadb' ? 'SET USER' : 'SET_ANY_DEFINER'
+      sql(`CREATE ROLE drill_extra;
+           GRANT ALL ON shop.* TO drill_extra;
+           CREATE USER 'drill_role'@'%' IDENTIFIED BY '${password}';
+           GRANT ALL ON \`strutvane\\_drill\\_%\`.* TO 'drill_role'@'%';
+           GRANT drill_extra TO 'drill_role'@'%';
+           CREATE USER 'drill_definer'@'%' IDENTIFIED BY '${password}';
+           GRANT ALL ON \`strutvane\\_drill\\_%\`.* TO 'drill_definer'@'%';
+           GRANT ${definer} ON *.* TO 'drill_definer'@'%';`)
+      for (const user of ['drill_role', 'drill_definer'])
+        await expect(
+          inProduction(optionsOf(fx), { BACKUP_DRILL_DB_URL: drillUrl(user) }).drill(
+            prodRun.archive.id,
+          ),
+          user,
+        ).rejects.toMatchObject({ code: 'backup_invalid_config', message: /must have no roles/ })
       const limited = await inProduction(optionsOf(fx), {
         BACKUP_DRILL_DB_URL: drillUrl('drill'),
       }).drill(prodRun.archive.id)
@@ -363,7 +398,7 @@ for (const flavour of [
         .disk()
         .put(
           `${crafted.manager.folder}/${id}.svbak`,
-          await craft(keyring, innerBytes(entries, manifest)),
+          await craft(keyring, innerBytes(entries, manifest), id),
         )
       await new BackupManager(optionsOf(crafted)).drill(id).catch(() => undefined)
       expect(spawnSync('docker', ['exec', name, 'test', '-e', marker]).status).not.toBe(0)
