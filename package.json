@@ -1,0 +1,143 @@
+{
+  "name": "@strutvane/backup",
+  "version": "0.0.0",
+  "description": "Encrypted database and storage backups for a Strutvane app, with retention, verification and restore drills (in the spirit of spatie/laravel-backup).",
+  "keywords": [
+    "strutvane",
+    "backup",
+    "restore",
+    "disaster-recovery",
+    "encryption",
+    "pg_dump",
+    "mysqldump",
+    "sqlite"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-backup#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-backup/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-backup.git"
+  },
+  "license": "MIT",
+  "author": "Vishwajit Mall",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.4.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@strutvane/framework": "0.4.2",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "fast-check": "4.10.2",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "strutvane": {
+    "manifestVersion": 1,
+    "id": "backup",
+    "displayName": "Backup",
+    "description": "Encrypted database and storage backups with retention, verification and restore drills",
+    "category": "operations",
+    "tags": [
+      "backup",
+      "restore",
+      "disaster-recovery",
+      "encryption"
+    ],
+    "kind": "package",
+    "docs": "https://github.com/vishwajit-vm/strutvane-backup#readme",
+    "framework": "^0.4.0",
+    "compat": "^0.4.0",
+    "installer": "./dist/installer.mjs",
+    "installs": {
+      "config": [
+        "config/backup.ts"
+      ],
+      "env": [
+        {
+          "key": "BACKUP_KEY",
+          "description": "The key backups are encrypted with (32 random bytes, base64:…). Keep a copy away from this server: without it no backup can be restored",
+          "secret": true
+        },
+        {
+          "key": "BACKUP_PREVIOUS_KEYS",
+          "description": "Retired backup keys, comma-separated, still accepted for reading older backups",
+          "secret": true
+        },
+        {
+          "key": "BACKUP_DISK",
+          "description": "The storage disk backups are written to (config/filesystems.ts; never a public disk)",
+          "secret": false
+        },
+        {
+          "key": "BACKUP_ALLOW_RESTORE",
+          "description": "Set to true to allow backup:restore when APP_ENV is production",
+          "secret": false
+        }
+      ],
+      "providers": [
+        "@strutvane/backup/provider"
+      ]
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}
