@@ -104,9 +104,7 @@ describe('backup:run', () => {
     expect(lines.join('\n')).toContain(second.archive.id)
     expect((await fx.manager.verify()).archive.id).toBe(second.archive.id)
     const verified = await fx.command('backup:verify', { args: { id: first.archive.id } })
-    expect((verified.outcome.data as { id: string; keyId: string }).keyId).toMatch(
-      /^[0-9a-f]{16}$/,
-    )
+    expect((verified.outcome.data as { id: string; keyId: string }).keyId).toMatch(/^[0-9a-f]{16}$/)
   })
 
   it('says so when there is no backup yet', async () => {

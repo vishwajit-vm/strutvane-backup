@@ -17,11 +17,26 @@ Encrypted backups for Strutvane apps (spatie/laravel-backup): the default databa
 
 ## Code map
 
-See `NEXT.md` (kept current while 0.1 is built) and the module docs at the top of each `src/` file.
+| Path | What |
+|---|---|
+| `src/settings.ts` | `config/backup.ts` validation (unknown keys refused) |
+| `src/keys.ts` | `BACKUP_KEY` / `BACKUP_PREVIOUS_KEYS`, key ids, refusal of `APP_KEY` reuse |
+| `src/crypto.ts` | Outer layer: header, STREAM over AES-256-GCM, HKDF per archive |
+| `src/archive.ts` | Inner layer: entry framing, gzip, the one strict reader |
+| `src/manifest.ts` | Manifest type and validation, the entry path grammar |
+| `src/process.ts` | Tools: no shell, minimal env, scrubbed errors, tree kill |
+| `src/channel.ts` | Push → pull hand-off with backpressure (reader → restore tool) |
+| `src/database/*` | `target.ts` (which database, which credentials), `sqlite.ts`, `pgsql.ts`, `mysql.ts` |
+| `src/storage.ts` | Archive keys and ids, listing, storage entries |
+| `src/retention.ts` | restic-style daily/weekly/monthly selection |
+| `src/manager.ts` | run, list, verify, clean, drill, restore, extract, status, health |
+| `src/commands.ts` | the `backup:*` commands |
+| `src/provider.ts` | settings, commands, schedule, `BackupManagerToken` |
+| `src/installer.ts`, `src/install/*` | `node strut install:backup` |
 
 ## Commands
 
-- `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. SQLite suites always run (`node:sqlite`). PostgreSQL/MySQL suites need the dump tools on `PATH`, or `BACKUP_TEST_DOCKER=1` (throwaway containers named `strutvane-backup-test-*`); otherwise they skip and say why.
+- `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. SQLite suites always run (`node:sqlite`); the PostgreSQL/MySQL code paths run against a stand-in tool (`test/fixtures/fake-tool.mjs`). The real-server suite (`test/servers.test.ts`: PostgreSQL 18, MySQL 8.4, MariaDB 11.4) runs only with `BACKUP_TEST_DOCKER=1` (throwaway containers named `strutvane-backup-test-*`, removed afterwards); otherwise it skips and says why.
 
 ## Gotchas
 

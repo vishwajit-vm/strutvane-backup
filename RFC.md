@@ -119,7 +119,7 @@ Entries carry their length in chunks, so a dump of unknown size streams straight
 
 1. Generate a new key; put the old one first in `BACKUP_PREVIOUS_KEYS`, the new one in `BACKUP_KEY`.
 2. New archives use the new key; older ones still verify and restore with the previous key (the header's key id picks it).
-3. Once every archive made with the old key has aged out of retention (`backup:list` shows each archive's key id with `--keys`), remove the old key.
+3. Once every archive made with the old key has aged out of retention (`backup:verify <id>` shows an archive's key id), remove the old key.
 
 **Keep a copy of the key away from the server** (a password manager, a vault): the archive is useless without it, and a lost server usually means a lost `.env`. The installer says so.
 
@@ -147,7 +147,7 @@ Retention follows restic's `--keep-daily/weekly/monthly`: going from newest to o
 
 ## 9. Processes, credentials, temp files
 
-- **Credentials never reach a command line** (`ps` shows arguments to every user): PostgreSQL tools get `PGPASSWORD` (and `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGSSLMODE`, `PGSSLROOTCERT`) in the child's environment; MySQL tools get `MYSQL_PWD`. A `DB_URL` is taken apart; its password goes to the environment. The child's environment is minimal (`PATH`, `SYSTEMROOT`/`TEMP` on Windows, the tool's own keys), not a copy of ours, so `APP_KEY` and `BACKUP_KEY` never reach a dump tool.
+- **Credentials never reach a command line** (`ps` shows arguments to every user): PostgreSQL tools get `PGPASSWORD` (and `PGHOST`, `PGPORT`, `PGUSER`, `PGSSLMODE`, `PGSSLROOTCERT`) in the child's environment; MySQL tools get `MYSQL_PWD`. Database names, hosts and users are arguments (not secrets). A `DB_URL` is taken apart; its password goes to the environment. The child's environment is minimal (`PATH`, `SYSTEMROOT`/`TEMP` on Windows, the tool's own keys), not a copy of ours, so `APP_KEY` and `BACKUP_KEY` never reach a dump tool.
 - **No shell:** tools are started with an argument array. A tool override in `tools` is an array too.
 - **Timeouts:** the whole run has `timeoutMinutes`; on expiry, or Ctrl+C, the tool and **everything it started** are killed: on POSIX the child leads its own process group (`kill(-pid)`: SIGTERM, then SIGKILL after 5 s); on Windows `taskkill /T /F`.
 - **Errors are bounded and scrubbed:** at most the last 4 KB of a tool's stderr is kept, with the password value (and URL credentials) replaced by `***`, before it reaches an error or a log.
@@ -196,23 +196,23 @@ A backup is of the **whole** database and the whole disk prefixes: every tenant.
 2. **No public process-tree helper**: the scheduler's tree kill (`timeout()`) is internal; this package has its own (`src/process.ts`). Ask: export it from `/console` or `/schedule`.
 3. **`StorageDisk` has no visibility of its own**: whether a disk is public is read from `config/filesystems.ts`, so a disk added by a provider with `extend()` can't be checked. Ask: `StorageDisk.visibility`.
 4. **Local `disk.list()` walks the whole disk for every page** and sorts in memory: fine for thousands of files, slow for millions. Ask: a streaming, prefix-scoped walk.
-5. **No ranged read** on `StorageDisk` (`get(key, { start, end })`): reading an archive's 56-byte header for `backup:list --keys` downloads from the start and cancels.
+5. **No ranged read** on `StorageDisk` (`get(key, { start, end })`): showing each archive's key id in `backup:list` would download every archive from the start; 0.1 shows it in `backup:verify` only.
 6. **Model events / schema version:** none needed in 0.1.
 
 ## 14. Threat model
 
 | Threat | Mitigation | Test |
 |---|---|---|
-| Stolen archive (bucket leak) | AES-256-GCM with a key that is not on the disk and not `APP_KEY` | `crypto.test.ts` |
+| Stolen archive (bucket leak) | AES-256-GCM with a key that is not on the disk and not `APP_KEY` | `crypto.test.ts`, `run.test.ts` (no plaintext in the bytes) |
 | Tampered, truncated, reordered or swapped archive | STREAM construction, authenticated header, manifest hashes, manifest id = archive id | `crypto.test.ts`, `archive.test.ts` |
-| Malicious archive made with a stolen key: zip-slip, symlinks, devices, duplicate paths, decompression bomb | Strict path grammar, `F`/`E` entries only, extract into a new folder with containment checks and `wx`, streaming limits | `archive.test.ts`, `extract.test.ts` |
-| Credentials in `ps`, logs or errors | Environment-only credentials, minimal child env, scrubbed stderr, no secret in the config tree | `process.test.ts`, `database.test.ts` |
+| Malicious archive made with a stolen key: zip-slip, symlinks, devices, duplicate paths, decompression bomb | Strict path grammar, `F`/`E` entries only, extract into a new folder with containment checks and `wx`, streaming limits | `archive.test.ts` (fuzzed), `restore.test.ts` |
+| Credentials in `ps`, logs or errors | Environment-only credentials, minimal child env, scrubbed stderr, no secret in the config tree | `process.test.ts`, `database.test.ts`, `servers.test.ts` |
 | Restore of the wrong data into production | `--force` + typed phrase + `BACKUP_ALLOW_RESTORE` in production + framework destructive guard; verify before restore; SQLite file kept aside | `restore.test.ts` |
-| A drill that touches production | Generated `strutvane_drill_` name, compared with the app's database first; SQLite drills only write temp files | `drill.test.ts` |
-| Partial backups that look complete (RLS) | pg_dump fails under RLS instead of filtering; documented `BYPASSRLS` role | README, RFC §9 |
+| A drill that touches production | Generated `strutvane_drill_` name, compared with the app's database first; SQLite drills only write temp files | `restore.test.ts`, `database.test.ts`, `servers.test.ts` |
+| Partial backups that look complete (RLS) | pg_dump fails under RLS instead of filtering; documented `BYPASSRLS` role | `servers.test.ts` (Docker), README |
 | Hung dump tool, orphaned children | Timeout + process-group / `taskkill /T` kill | `process.test.ts` |
 | Plaintext left behind | One 0700 temp folder removed in `finally`; partial archive deleted | `run.test.ts` |
-| Deleting backups that are not ours / the last one | Exact key pattern; the newest is always kept | `retention.test.ts` |
+| Deleting backups that are not ours / the last one | Exact key pattern; the newest is always kept | `settings.test.ts` (property test), `provider.test.ts` |
 
 ## 15. Open questions
 
