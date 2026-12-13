@@ -23,7 +23,7 @@ A Strutvane app keeps its data in one database (SQLite, PostgreSQL, MySQL or Mar
 | `node strut backup:clean [--dry-run]` | Deletes archives the retention policy no longer keeps (§7). Never the newest. |
 | `node strut backup:drill [<id>]` | Restores into a **throwaway** target (a temp SQLite file, or a temp database) and runs sanity checks; never touches the app's database. |
 | `node strut backup:restore <id> --force --confirm="restore <id>" [--only=…]` | The real restore. Refused in production unless `BACKUP_ALLOW_RESTORE=true`. |
-| `node strut backup:extract <id> --to=<new folder>` | Decrypts an archive into a new, empty folder, for a manual recovery. |
+| `node strut backup:extract <id> --to=<new folder>` | Decrypts an archive into a folder it creates (0700), for a manual recovery. |
 | `node strut backup:monitor` | Exit 3 when the newest backup or drill is too old, or the last run failed (spatie's `backup:monitor`). |
 
 Scheduling (`app.addSchedule`): `backup:run` daily 01:30, `backup:clean` daily 02:30, `backup:drill` weekly Sunday 03:30, all `onOneServer().withoutOverlapping()`; each cron is configurable or `false`.
@@ -58,9 +58,10 @@ export default defineConfig((env) => ({
 | `BACKUP_KEY` | The archive key: `base64:` + 32 random bytes (the installer generates one in `.env`; `.env.example` stays empty). **Must not equal `APP_KEY`** (refused). |
 | `BACKUP_PREVIOUS_KEYS` | Retired keys, comma-separated: still accepted for reading, never for writing. |
 | `BACKUP_DISK` | The disk archives go to. |
-| `BACKUP_ALLOW_RESTORE` | `true` allows `backup:restore` when `APP_ENV` is production (or unset). Anything else refuses. |
+| `BACKUP_ALLOW_RESTORE` | `true` allows `backup:restore` in production. Anything else refuses. "Production" is every `APP_ENV` except `local`, `development`, `dev`, `testing`, `test` (fail closed: `staging`, `Production`, `live` and typos are guarded). |
 | `BACKUP_DB_URL` or `BACKUP_DB_USERNAME` + `BACKUP_DB_PASSWORD` | Optional dedicated backup role. Default: `DB_MIGRATION_*` (the owner), else `DB_*`. |
-| `BACKUP_DRILL_DB_URL` | Optional server for PostgreSQL/MySQL drills. Default: a temporary database on the same server. |
+| `BACKUP_DRILL_DB_URL` | Where PostgreSQL/MySQL drills create their throwaway database, with its own role. **Required in production** (§8, §14); elsewhere the default is the app's own server. |
+| `BACKUP_DB_SSLMODE`, `BACKUP_DB_SSL_CA`, `BACKUP_DB_UNSAFE_NO_TLS`, and the same with `BACKUP_DRILL_DB_` | TLS for `BACKUP_DB_URL` / `BACKUP_DRILL_DB_URL`, checked by the framework's `databaseSettings()` under those prefixes, for each URL's own host; unset, the `DB_*` value applies (like `DB_MIGRATION_URL`). |
 
 ## 4. What a backup contains
 
@@ -125,7 +126,11 @@ Entries carry their length in chunks, so a dump of unknown size streams straight
 
 ## 7. Where archives live; retention
 
-Keys: `<path>/<name slug>/<yyyy-mm-dd-hhmmss>-<16 hex>.svbak` (UTC; the random part makes two runs in one second distinct), written private through `disk.put()`. Only keys matching this exact pattern are ever read, listed or deleted: a foreign file in the folder is left alone.
+Keys: `<path>/<name slug>/<environment>/<yyyy-mm-dd-hhmmss>-<key id>-<16 hex>.svbak` (UTC; the key id is the 16-hex id of the key that encrypted it; the random part makes two runs in one second distinct), written private through `disk.put()`. Only keys matching this exact pattern are ever read, listed or deleted: a foreign file in the folder is left alone. The header's key id must equal the name's (`backup_archive_mismatch`).
+
+**Whose archives:** `list`, `clean`, the newest-archive pick of `verify`/`drill` and the monitor consider only archives whose key id is in the keyring (`BACKUP_KEY`, `BACKUP_PREVIOUS_KEYS`) and that are dated at most one hour ahead of the clock; the rest are ignored and logged as counts. With the environment in the folder, staging and production on one bucket never prune or monitor each other's archives, and a planted `2099-…` name can't fill every retention slot or keep the monitor green. An explicit id (`verify <id>`, `restore <id>`) is looked up among every archive-shaped key, so the reader can say *why* it can't be read.
+
+**Before deleting anything**, `clean` reads the header of the newest archive it keeps and checks magic, version and key id: a junk file with a good name makes `clean` delete nothing (`backup_archive_invalid`).
 
 Retention follows restic's `--keep-daily/weekly/monthly`: going from newest to oldest, keep the newest archive of each of the last `daily` days that have archives, of the last `weekly` ISO weeks, and of the last `monthly` months (UTC). An archive kept by any rule stays; the newest archive always stays, so `clean` can never delete the last backup. `--dry-run` lists what would go.
 
@@ -135,23 +140,29 @@ Retention follows restic's `--keep-daily/weekly/monthly`: going from newest to o
 - **drill** = verify + restore into a throwaway target + checks:
   - SQLite: the database entry is written to a private temp file; `PRAGMA integrity_check` is `ok`, `PRAGMA foreign_key_check` is empty, and each table's row count equals the count recorded at backup time.
   - PostgreSQL: `createdb strutvane_drill_<hex>` (on `BACKUP_DRILL_DB_URL`'s server, else the app's), `pg_restore --no-owner --no-privileges --single-transaction --exit-on-error`, then a check query: tables exist; every table with the tenant column still has row-level security **enabled and forced with at least one policy** (ADR-0007); row counts per table. `dropdb --force` afterwards, whatever happened.
-  - MySQL/MariaDB: `CREATE DATABASE` of a temp name, the dump through `mysql`, tables and row counts, `DROP DATABASE` afterwards.
+  - MySQL/MariaDB: `CREATE DATABASE` of a temp name, the dump through `mysql --binary-mode --local-infile=0` (no client commands such as `\!`, no `LOAD DATA LOCAL`), tables and row counts, `DROP DATABASE` afterwards.
+  - **A dump is SQL and a drill runs it** with the drill connection's rights. In production a server drill therefore refuses to use the app's own connection (`BACKUP_DRILL_DB_URL` required, `backup_invalid_config`) and checks that role before loading anything: PostgreSQL, not a superuser and no `CREATEROLE` (roles are cluster-wide; a superuser could also run programs with `COPY … TO PROGRAM`); MySQL, the user must not see the app's database in `information_schema.SCHEMATA` (the name goes in as a hex literal) and hold no global `SUPER`, `FILE` or `CREATE USER`. Outside production the app's server is the default, for convenience.
   - The drill target name is generated, starts with `strutvane_drill_`, and is compared with the app's database name before anything is written: equal names (impossible by construction) abort.
   - Storage entries are verified by hash, not written anywhere.
-- **restore** needs all of: `--force`; the phrase `restore <id>` typed at the prompt or passed as `--confirm`; and, when `APP_ENV` is production or unset, `BACKUP_ALLOW_RESTORE=true`. It is also a framework `destructive` command, so outside local/testing the CLI wants `--force --i-understand` too. It verifies the whole archive first (pass 1), then restores (pass 2), so a damaged archive changes nothing:
-  - SQLite: the copy is written next to the database file, checked with `integrity_check`, the current file is moved aside to `<file>.before-restore-<stamp>` (kept: a restore can be undone) and the copy renamed into place; `-wal`/`-shm` files of the old database are removed.
+- **Verify, then act, on the same bytes:** restore, drill and extract read the archive twice. Every later pass is pinned to the first: the header bytes (key id and the random 32-byte salt, which is in every chunk's AAD) must be identical, so an archive replaced on the disk between passes fails at its header, before a single byte reaches a tool; and every entry must match the verified size and SHA-256 before its sink is ended, so a restore tool gets an error rather than a clean end of input, and rolls back.
+- **restore** needs all of: `--force`; the phrase `restore <id>` typed at the prompt or passed as `--confirm`; and, in production, `BACKUP_ALLOW_RESTORE=true`. It is also a framework `destructive` command, so outside local/testing the CLI wants `--force --i-understand` too. It verifies the whole archive first (pass 1), then restores (pass 2), so a damaged archive changes nothing:
+  - SQLite: the copy is written next to the database file, checked with `integrity_check`, the current file and its `-wal`/`-shm`/`-journal` are moved aside to `<file>.before-restore-<stamp>-<hex>` (kept: a restore can be undone; everything moved is put back if the final rename fails) and the copy renamed into place. The app must be stopped: a process holding the old file keeps writing to it.
   - PostgreSQL: `pg_restore --clean --if-exists --single-transaction --exit-on-error`: all or nothing. Owners and grants are kept, so the runtime role must exist on the target server (else it fails and nothing changes).
   - MySQL/MariaDB: the dump through `mysql`. Not transactional (DDL commits): a failure midway leaves a partly restored database; the README says to restore into an empty database first when in doubt.
-  - Storage: each file is written back with its content type and visibility. Files the backup doesn't have are kept.
-- **extract** writes entries into a folder that must not exist yet (or be empty): each path is resolved and must stay inside it, folders are created by us, files are opened with `wx` (never following an existing link), and nothing but regular files is ever created.
+  - Storage: only to the `(disk, prefix)` pairs of `config/backup.ts` `storage`, never into the backup folder; the manifest is checked against them after pass 1, so an archive holding anything else is refused (`backup_restore_refused`) before the database is touched. Content types are kept when they are plain MIME types; a file is restored public only onto a disk `config/filesystems.ts` marks public (an archive never makes a private disk's file world-readable). Files the backup doesn't have are kept.
+  - The archive's SQL is trusted on a restore as on a drill: whoever holds `BACKUP_KEY` and can write to the backup disk can choose what a restore runs. The README says so.
+- **extract** writes entries into a folder it creates (non-recursive `mkdir`, 0700; parents may be created): an existing folder, even an empty one, is refused, since it may belong to someone else or hold a link planted after any check. Each path is resolved and must stay inside it, folders are created by us, files are opened with `wx` (never following an existing link), and nothing but regular files is ever created.
 
 ## 9. Processes, credentials, temp files
 
 - **Credentials never reach a command line** (`ps` shows arguments to every user): PostgreSQL tools get `PGPASSWORD` (and `PGHOST`, `PGPORT`, `PGUSER`, `PGSSLMODE`, `PGSSLROOTCERT`) in the child's environment; MySQL tools get `MYSQL_PWD`. Database names, hosts and users are arguments (not secrets). A `DB_URL` is taken apart; its password goes to the environment. The child's environment is minimal (`PATH`, `SYSTEMROOT`/`TEMP` on Windows, the tool's own keys), not a copy of ours, so `APP_KEY` and `BACKUP_KEY` never reach a dump tool.
 - **No shell:** tools are started with an argument array. A tool override in `tools` is an array too.
 - **Timeouts:** the whole run has `timeoutMinutes`; on expiry, or Ctrl+C, the tool and **everything it started** are killed: on POSIX the child leads its own process group (`kill(-pid)`: SIGTERM, then SIGKILL after 5 s); on Windows `taskkill /T /F`.
-- **Errors are bounded and scrubbed:** at most the last 4 KB of a tool's stderr is kept, with the password value (and URL credentials) replaced by `***`, before it reaches an error or a log.
+- **Errors are bounded and scrubbed:** at most the last 4 KB of a tool's stderr is shown, with the password value (and URL credentials) replaced by `***` before it reaches an error or a log. The buffer keeps the tail plus the longest secret, scrubs it whole, and only then cuts; once bytes were dropped, the first secret-length characters are never shown (they may end a secret whose start was dropped).
+- **Programs by path:** a tool is spawned by the absolute path `findProgram()` found, never by its bare name (on Windows a bare name is looked up in the current folder first).
+- **Database names** a tool would misread are refused (`backup_invalid_config`): a leading `-` (an option to the MySQL tools), `=` or a `postgres://` prefix (a libpq connection string overriding the host and credentials), control characters.
 - **Temp files:** one private folder per run (`mkdtemp`, mode 0700; files 0600), removed in `finally` on success, failure, timeout or abort. Only SQLite uses it for data (the `VACUUM INTO` snapshot; restore and drill copies). A run that fails after it started writing deletes its partial archive from the disk.
+- **TLS:** `DB_URL` and `DB_MIGRATION_URL` use the mode the framework decided for each one's own host. `BACKUP_DB_URL` and `BACKUP_DRILL_DB_URL` go through the framework's `databaseSettings()` too, under their own prefixes, so a remote server in production gets `verify-full` by default and `disable`/`prefer` are refused unless `…_UNSAFE_NO_TLS=true`. A `BACKUP_DB_URL` without a host is refused (it would borrow the app's host while being judged as local).
 - **Which role dumps:** `BACKUP_DB_*`, else `DB_MIGRATION_*` (the owner), else `DB_*`. On PostgreSQL with tenancy, tables have `FORCE ROW LEVEL SECURITY`, which binds the owner too; `pg_dump` then **fails** ("query would be affected by row-level security policy") instead of writing a partial dump. The fix is a dedicated read-only role with `BYPASSRLS` (README shows the SQL). A backup that silently holds one tenant's rows is the failure this design refuses.
 
 ## 10. Events, logs, health
@@ -166,7 +177,7 @@ Domain events on the app's `EventBusToken` (integration map: domain events), pay
 | `backup.drill.succeeded` / `backup.drill.failed` | `{ id, checks }` / `{ id, code, message }` |
 | `backup.restored` | `{ id, database, files }` |
 
-Logs go through the framework logger (`module: backup`): start, finish, failures with a code; never keys, passwords, URLs with credentials, or file contents. The last outcome of `run` and `drill` is kept in `<path>/<name>/status.json` (timestamps and codes only). `BackupManager.health()` (and `backup:monitor`) reads it with the listing, so an app can register a `@strutvane/health` check in its own provider without this package depending on that one.
+Logs go through the framework logger (`module: backup`): start, finish, failures with a code; never keys, passwords, URLs with credentials, or file contents. The last outcome of `run` and `drill` is kept in `<path>/<name>/<environment>/status.json` (timestamps and codes only). It lives on a disk others may write to, so it is read as untrusted input: unknown fields, a non-boolean `ok`, an unparsable date, an id that is not an archive id or a malformed code make it "unreadable", which the monitor reports as a problem, as it does a future-dated entry. `BackupManager.health()` (and `backup:monitor`) reads it with the listing (a listing that fails, e.g. without `BACKUP_KEY`, is a problem too, not a crash), so an app can register a `@strutvane/health` check in its own provider without this package depending on that one.
 
 ## 11. Tenancy (ADR-0007)
 
@@ -180,12 +191,15 @@ A backup is of the **whole** database and the whole disk prefixes: every tenant.
 
 | Scenario | Behaviour |
 |---|---|
-| `BACKUP_KEY` missing, malformed, short or equal to `APP_KEY` | Every command except `list` and `clean` refuses (`backup_key_missing` / `backup_key_invalid` / `backup_key_reuses_app_key`). Boot is not blocked (an app must start without its backup tooling). |
+| `BACKUP_KEY` missing, malformed, short or equal to `APP_KEY` | Every command refuses (`list` and `clean` too: they need the key ids to know which archives are this app's); `backup:monitor` reports it (`backup_key_missing` / `backup_key_invalid` / `backup_key_reuses_app_key`). Boot is not blocked (an app must start without its backup tooling). |
 | Disk unknown or public | Boot fails (`backup_invalid_config`). |
 | Dump tool missing | `backup_tool_missing`, naming the tool and the `tools` override. |
 | Tool fails / times out / Ctrl+C | `backup_tool_failed` (exit code + scrubbed stderr tail) / `backup_timeout` / `backup_aborted`; the process tree is killed, the partial archive deleted, temp files removed. |
 | Disk write fails | `backup_storage_failed`; temp files removed. |
-| Archive tampered, truncated, swapped | `backup_archive_tampered` / `backup_archive_mismatch`, before any byte is restored. |
+| Archive tampered, truncated, swapped (also between the verify and the restore pass) | `backup_archive_tampered` / `backup_archive_mismatch`, before any byte is restored. |
+| Archive names a file outside the configured storage paths | `backup_restore_refused`, before anything is restored. |
+| Production drill without `BACKUP_DRILL_DB_URL`, or with a privileged drill role | `backup_invalid_config`, before any SQL is loaded. |
+| Planted, foreign-key or future-dated archive names | Ignored by list, clean and the monitor (logged as counts); `clean` deletes nothing when the newest kept archive is not a real one. |
 | Key not available | `backup_key_unknown`, naming the key id and `BACKUP_PREVIOUS_KEYS`. |
 | Archive over a limit | `backup_archive_too_large`. |
 | Restore in production without `BACKUP_ALLOW_RESTORE=true` | `backup_restore_refused`. |
@@ -207,12 +221,18 @@ A backup is of the **whole** database and the whole disk prefixes: every tenant.
 | Tampered, truncated, reordered or swapped archive | STREAM construction, authenticated header, manifest hashes, manifest id = archive id | `crypto.test.ts`, `archive.test.ts` |
 | Malicious archive made with a stolen key: zip-slip, symlinks, devices, duplicate paths, decompression bomb | Strict path grammar, `F`/`E` entries only, extract into a new folder with containment checks and `wx`, streaming limits | `archive.test.ts` (fuzzed), `restore.test.ts` |
 | Credentials in `ps`, logs or errors | Environment-only credentials, minimal child env, scrubbed stderr, no secret in the config tree | `process.test.ts`, `database.test.ts`, `servers.test.ts` |
-| Restore of the wrong data into production | `--force` + typed phrase + `BACKUP_ALLOW_RESTORE` in production + framework destructive guard; verify before restore; SQLite file kept aside | `restore.test.ts` |
+| Restore of the wrong data into production | `--force` + typed phrase + `BACKUP_ALLOW_RESTORE` in production (allow-list of non-production names) + framework destructive guard; verify before restore, later passes pinned to the verified header and checksums; SQLite file kept aside | `restore.test.ts`, `hardening.test.ts` |
+| Archive replaced on the disk between verify and restore (storage write access, no key) | Header (salt) pinned across passes; entries checked against the verified manifest before the sink ends | `hardening.test.ts` |
 | A drill that touches production | Generated `strutvane_drill_` name, compared with the app's database first; SQLite drills only write temp files | `restore.test.ts`, `database.test.ts`, `servers.test.ts` |
+| A crafted archive (key + bucket write access) whose SQL runs during a scheduled drill: writes to the app database, role changes, client shell commands, reading host files | Production drills only on `BACKUP_DRILL_DB_URL` with a checked role (PG: no superuser/`CREATEROLE`; MySQL: can't see the app database, no `SUPER`/`FILE`/`CREATE USER`); `mysql --binary-mode --local-infile=0`; future-dated names ignored, so a planted archive is not "the newest" | `database.test.ts`, `servers.test.ts` (a crafted dump with `\!`), `hardening.test.ts` |
+| A crafted archive that restores files elsewhere (other disks, public disks, the backup folder) or makes private files public | Restore only to the configured `(disk, prefix)` pairs, never the backup folder; public only on public disks | `hardening.test.ts` |
+| Two apps/environments on one bucket pruning or monitoring each other | Environment folder; key id in the name; only own keys considered | `hardening.test.ts` |
+| Downgraded TLS on the backup or drill connection | Framework `databaseSettings()` under the package's prefixes: `verify-full` for remote servers in production | `hardening.test.ts` |
+| Forged `status.json` hiding failures | Strict field checks; malformed or future-dated status is a monitor problem | `hardening.test.ts` |
 | Partial backups that look complete (RLS) | pg_dump fails under RLS instead of filtering; documented `BYPASSRLS` role | `servers.test.ts` (Docker), README |
 | Hung dump tool, orphaned children | Timeout + process-group / `taskkill /T` kill | `process.test.ts` |
 | Plaintext left behind | One 0700 temp folder removed in `finally`; partial archive deleted | `run.test.ts` |
-| Deleting backups that are not ours / the last one | Exact key pattern; the newest is always kept | `settings.test.ts` (property test), `provider.test.ts` |
+| Deleting backups that are not ours / the last one | Exact key pattern with a held key id, not future-dated; the newest is always kept; header check of the newest kept before any delete | `settings.test.ts` (property test), `provider.test.ts`, `hardening.test.ts` |
 
 ## 15. Open questions
 
@@ -220,3 +240,4 @@ A backup is of the **whole** database and the whole disk prefixes: every tenant.
 2. A second "offsite" disk (copy each archive to two disks) like spatie's `destination.disks`: 0.2?
 3. Should the drill also boot the app against the restored database and run `migrate:status`? Proposed for 0.2 (needs the framework to boot against a different connection).
 4. Per-tenant export is `@strutvane/privacy`'s job; per-tenant restore is not planned.
+5. Archives are authenticated with the key that also reads them, so anyone who can restore can also forge an archive (and with write access to the disk, plant one). A separate signing key (Ed25519; the private half only where `backup:run` runs, the public half wherever drills and restores run) would let those hosts read without being able to forge. Proposed for a later version, with a format version 2.

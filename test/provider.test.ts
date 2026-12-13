@@ -31,7 +31,7 @@ describe('provider', () => {
     )
     expect(fx.app.commands.find((c) => c.name === 'backup:restore')?.destructive).toBe(true)
     expect(fx.app.schedules.length).toBeGreaterThanOrEqual(1)
-    expect(fx.app.make(BackupManagerToken).folder).toBe('backups/shop')
+    expect(fx.app.make(BackupManagerToken).folder).toBe('backups/shop/testing')
     expect(providerDefault).toBe(BackupServiceProvider)
   })
 
@@ -70,7 +70,7 @@ describe('provider', () => {
   it('boots without a BACKUP_KEY (commands refuse instead)', async () => {
     const fx = await backupApp({ env: { BACKUP_KEY: undefined } })
     await expect(fx.command('backup:run')).rejects.toMatchObject({ code: 'backup_key_missing' })
-    expect((await fx.command('backup:list')).lines).toContain('info: There is no backup yet.')
+    await expect(fx.command('backup:list')).rejects.toMatchObject({ code: 'backup_key_missing' })
   })
 
   it('reads the tenancy settings for the drill checks and the manifest', async () => {
@@ -98,14 +98,14 @@ describe('backup:clean', () => {
       fx.clock.set(Date.UTC(2026, 11, 10 + day, 1, 30))
       ids.push((await fx.manager.run()).archive.id)
     }
-    await fx.disk().put('backups/shop/keep-me.txt', 'not an archive')
+    await fx.disk().put('backups/shop/testing/keep-me.txt', 'not an archive')
     const dry = await fx.command('backup:clean', { globals: { dryRun: true } })
     expect(dry.outcome.data).toMatchObject({ deleted: [ids[1], ids[0]], kept: 2, dryRun: true })
     expect(await fx.manager.list()).toHaveLength(4)
     const real = await fx.command('backup:clean')
     expect(real.outcome.data).toMatchObject({ deleted: [ids[1], ids[0]], kept: 2 })
     expect((await fx.manager.list()).map((a) => a.id)).toEqual([ids[3], ids[2]])
-    expect(await fx.disk().exists('backups/shop/keep-me.txt')).toBe(true)
+    expect(await fx.disk().exists('backups/shop/testing/keep-me.txt')).toBe(true)
     expect(fx.events.at(-1)).toMatchObject({ type: 'backup.cleaned', payload: { kept: 2 } })
     expect((await fx.command('backup:clean')).lines).toContain('info: Nothing to delete.')
   })
@@ -149,11 +149,11 @@ describe('backup:monitor', () => {
 
   it('ignores a damaged or oversized status file', async () => {
     const fx = await backupApp()
-    await fx.disk().put('backups/shop/status.json', '{not json')
+    await fx.disk().put('backups/shop/testing/status.json', '{not json')
     expect(await fx.manager.status()).toEqual({})
-    await fx.disk().put('backups/shop/status.json', 'x'.repeat(70_000))
+    await fx.disk().put('backups/shop/testing/status.json', 'x'.repeat(70_000))
     expect(await fx.manager.status()).toEqual({})
-    await fx.disk().put('backups/shop/status.json', '7')
+    await fx.disk().put('backups/shop/testing/status.json', '7')
     expect(await fx.manager.status()).toEqual({})
   })
 })

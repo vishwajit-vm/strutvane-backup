@@ -29,7 +29,7 @@ export type DatabaseEngine = keyof typeof DATABASE_ENTRIES
 
 const ENGINES: ReadonlySet<string> = new Set(Object.keys(DATABASE_ENTRIES))
 const DATABASE_PATHS: ReadonlySet<string> = new Set(Object.values(DATABASE_ENTRIES))
-const DISK = /^[a-z0-9][a-z0-9_-]{0,63}$/i
+const DISK = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const SEGMENT = /^[a-z0-9][a-z0-9._=-]{0,127}$/
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/
 /** Longest entry path, in bytes. */
@@ -56,7 +56,8 @@ export function isSafeStorageKey(key: string): boolean {
  * isDiskName('local') // true
  */
 export function isDiskName(name: string): boolean {
-  return DISK.test(name)
+  // Lowercase only, and never a Windows device name: `extract` makes a folder of it.
+  return DISK.test(name) && !WINDOWS_RESERVED.test(name)
 }
 
 /**

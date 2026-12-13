@@ -13,7 +13,21 @@ import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { BackupManager } from '../src/manager.ts'
+import { newArchiveId } from '../src/storage.ts'
 import { backupApp, onCleanup, optionsOf } from './helpers/app.ts'
+import { craft, honestManifest, innerBytes, testKeyring } from './helpers/craft.ts'
+
+/** The same manager options in production (`APP_ENV=production`), with extra variables. */
+function inProduction(
+  options: ConstructorParameters<typeof BackupManager>[0],
+  extra: Record<string, string>,
+): BackupManager {
+  return new BackupManager({
+    ...options,
+    environment: 'production',
+    env: (n) => (n === 'APP_ENV' ? 'production' : (extra[n] ?? options.env(n))),
+  })
+}
 
 const DOCKER = process.env['BACKUP_TEST_DOCKER'] === '1'
 const REASON =
@@ -103,6 +117,7 @@ describe.skipIf(!DOCKER)(`PostgreSQL 18 in Docker (${DOCKER ? 'running' : REASON
         CREATE ROLE app_owner LOGIN PASSWORD '${backupPassword}';
         CREATE ROLE app_runtime NOLOGIN;
         CREATE ROLE shop_backup LOGIN PASSWORD '${backupPassword}' BYPASSRLS CREATEDB;
+        CREATE ROLE strutvane_drill LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS;
         GRANT pg_read_all_data TO shop_backup;
         GRANT ALL ON SCHEMA public TO app_owner;
         SET ROLE app_owner;
@@ -159,6 +174,28 @@ describe.skipIf(!DOCKER)(`PostgreSQL 18 in Docker (${DOCKER ? 'running' : REASON
     expect(drill.ok).toBe(true)
     expect(drill.checks.find((c) => c.name === 'tables')?.detail).toBe('2 table(s), 52 row(s)')
     expect(drill.checks.find((c) => c.name === 'row-level security')?.ok).toBe(true)
+    expect(
+      psql("SELECT count(*) FROM pg_database WHERE datname LIKE 'strutvane_drill_%'").trim(),
+    ).toBe('0')
+
+    // Production: the drill needs its own connection, and a superuser one is refused.
+    const drillUrl = (user: string, password: string): string =>
+      `postgres://${user}:${password}@127.0.0.1:5432/postgres?sslmode=disable`
+    const prodBackup = inProduction(options, {})
+    const prodRun = await prodBackup.run()
+    await expect(prodBackup.drill(prodRun.archive.id)).rejects.toMatchObject({
+      code: 'backup_invalid_config',
+    })
+    await expect(
+      inProduction(options, {
+        BACKUP_DRILL_DB_URL: drillUrl('postgres', superPassword),
+      }).drill(prodRun.archive.id),
+    ).rejects.toMatchObject({ code: 'backup_invalid_config', message: /superuser/ })
+    const limited = await inProduction(options, {
+      BACKUP_DRILL_DB_URL: drillUrl('strutvane_drill', backupPassword),
+    }).drill(prodRun.archive.id)
+    expect(limited.ok).toBe(true)
+    expect(limited.checks.find((c) => c.name === 'row-level security')?.ok).toBe(true)
     expect(
       psql("SELECT count(*) FROM pg_database WHERE datname LIKE 'strutvane_drill_%'").trim(),
     ).toBe('0')
@@ -286,6 +323,55 @@ for (const flavour of [
       expect(sql('SELECT COUNT(*) FROM posts;').trim()).toBe('3')
       expect(sql("SELECT HEX(body) FROM posts WHERE title = 'one';").trim()).toBe('00FF10')
       expect(sql('SELECT COUNT(*) FROM tags;').trim()).toBe('2')
+
+      // Production: a drill user that can see the app database is refused; one limited to
+      // strutvane\_drill\_% databases passes.
+      sql(`CREATE USER 'drill'@'%' IDENTIFIED BY '${password}';
+           GRANT ALL ON \`strutvane\\_drill\\_%\`.* TO 'drill'@'%';`)
+      const drillUrl = (user: string): string =>
+        `${flavour.engine}://${user}:${password}@127.0.0.1:3306/`
+      const prodBackup = inProduction(optionsOf(fx), {})
+      const prodRun = await prodBackup.run()
+      await expect(
+        inProduction(optionsOf(fx), { BACKUP_DRILL_DB_URL: drillUrl('root') }).drill(
+          prodRun.archive.id,
+        ),
+      ).rejects.toMatchObject({ code: 'backup_invalid_config' })
+      const limited = await inProduction(optionsOf(fx), {
+        BACKUP_DRILL_DB_URL: drillUrl('drill'),
+      }).drill(prodRun.archive.id)
+      expect(limited.ok).toBe(true)
+
+      // A crafted dump with a client shell command: --binary-mode keeps the client from running it.
+      const { keyring, value } = testKeyring()
+      const crafted = await backupApp({
+        seed: false,
+        env: { ...fx.env, BACKUP_KEY: value },
+        settings: { tools },
+      })
+      const marker = '/tmp/strutvane-backup-marker'
+      const dump = Buffer.from(
+        `CREATE TABLE t (id INT);\n\\! touch ${marker}\nsystem touch ${marker}\nINSERT INTO t VALUES (1);\n`,
+      )
+      const id = newArchiveId(new Date(crafted.clock.now()), keyring.current.id.toString('hex'))
+      const entries = [{ path: 'database/dump.sql', data: dump }]
+      const manifest = {
+        ...honestManifest(id, entries),
+        database: { engine: flavour.engine, entry: 'database/dump.sql', tool: 'x', tables: null },
+      }
+      await crafted
+        .disk()
+        .put(
+          `${crafted.manager.folder}/${id}.svbak`,
+          await craft(keyring, innerBytes(entries, manifest)),
+        )
+      await new BackupManager(optionsOf(crafted)).drill(id).catch(() => undefined)
+      expect(spawnSync('docker', ['exec', name, 'test', '-e', marker]).status).not.toBe(0)
+      expect(
+        sql(
+          "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name LIKE 'strutvane_drill_%';",
+        ).trim(),
+      ).toBe('0')
       expect(fx.logger.text()).not.toContain(password)
     }, 300_000)
   })

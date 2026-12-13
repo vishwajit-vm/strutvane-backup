@@ -45,6 +45,12 @@ Encrypted backups for Strutvane apps (spatie/laravel-backup): the default databa
 - Every read of an archive goes through the one strict reader (`src/archive.ts`): never parse entries anywhere else.
 - Only keys matching the exact archive pattern are listed or deleted.
 - Never log tool stderr unscrubbed, a URL with credentials, or any key.
+- Archive ids are `<stamp>-<key id>-<random>`; folders are `<path>/<name>/<environment>`. Only archives with a held key id, not future-dated, are "ours" (`ownArchives`); everything that picks, deletes or monitors goes through that.
+- Verify-then-act operations pass the first pass (`#verifyPass`) to every later read (`pass`): same header bytes, same checksums. Never read an archive twice without it.
+- A dump is SQL: drills in production need `BACKUP_DRILL_DB_URL` and the engine's role check (`checkDrillRole`); MySQL loads always use `LOAD_FLAGS`.
+- `status.json` and archive names on the disk are untrusted input (`parseStatus`, `ownArchives`).
+- "Production" is an allow-list of non-production names (`isProduction`): fail closed.
+- `test/hardening.test.ts` holds the regression tests of the 0.1 security review, one block per class.
 
 ## Boundaries (non-negotiable)
 

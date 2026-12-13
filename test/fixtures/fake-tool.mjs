@@ -57,6 +57,10 @@ if (mode === 'hang') {
 } else if (tool === 'psql') {
   const script = (await readStdin()).toString()
   log({ stdin: script.length, script })
+  if (script.includes('drill role check')) {
+    process.stdout.write(mode === 'privileged' ? 'true|false\n' : 'false|false\n')
+    process.exit(0)
+  }
   process.stdout.write('table|public.posts|3\ntable|public.users|2\n')
   if (mode === 'unprotected') process.stdout.write('unprotected|public.posts|\n')
 } else if (tool === 'mysql' || tool === 'mariadb') {
@@ -67,7 +71,9 @@ if (mode === 'hang') {
     sha256: createHash('sha256').update(stdin).digest('hex'),
     text: text.length < 2000 ? text : '',
   })
-  if (text.includes('information_schema')) process.stdout.write('posts\nusers\n')
+  if (text.includes('drill role check'))
+    process.stdout.write(mode === 'privileged' ? '1\t0\n' : '0\t0\n')
+  else if (text.includes('information_schema')) process.stdout.write('posts\nusers\n')
   else if (text.includes('COUNT(*)')) process.stdout.write('3\n2\n')
 } else if (tool === 'pg_restore') {
   const stdin = await readStdin()

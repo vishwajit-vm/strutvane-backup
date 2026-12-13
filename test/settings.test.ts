@@ -9,7 +9,14 @@ import { asBackupError, BackupError, HINTS, isBackupError } from '../src/errors.
 import { backupKeyring, parseBackupKey } from '../src/keys.ts'
 import { isoWeek, selectForDeletion } from '../src/retention.ts'
 import { resolveSettings, slug } from '../src/settings.ts'
-import { type ArchiveInfo, newArchiveId, parseArchiveId } from '../src/storage.ts'
+import {
+  type ArchiveInfo,
+  archiveFolder,
+  environmentFolder,
+  newArchiveId,
+  ownArchives,
+  parseArchiveId,
+} from '../src/storage.ts'
 import { newKey } from './helpers/app.ts'
 
 describe('resolveSettings', () => {
@@ -162,11 +169,13 @@ describe('errors', () => {
   })
 })
 
+const KEY = '00112233445566ff'
+
 function archive(iso: string, index = 0): ArchiveInfo {
   const date = new Date(iso)
   const pad = (n: number): string => String(n).padStart(2, '0')
-  const id = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}-${index.toString(16).padStart(16, '0')}`
-  return { id, key: `backups/shop/${id}.svbak`, size: 1, createdAt: date }
+  const id = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}-${KEY}-${index.toString(16).padStart(16, '0')}`
+  return { id, key: `backups/shop/production/${id}.svbak`, size: 1, createdAt: date, keyId: KEY }
 }
 
 describe('retention', () => {
@@ -231,17 +240,45 @@ describe('retention', () => {
 
 describe('archive ids', () => {
   it('makes and parses ids strictly', () => {
-    const id = newArchiveId(new Date('2026-02-03T04:05:06.789Z'))
-    expect(id).toMatch(/^2026-02-03-040506-[0-9a-f]{16}$/)
-    expect(parseArchiveId(id)?.toISOString()).toBe('2026-02-03T04:05:06.000Z')
+    const id = newArchiveId(new Date('2026-02-03T04:05:06.789Z'), KEY)
+    expect(id).toMatch(/^2026-02-03-040506-00112233445566ff-[0-9a-f]{16}$/)
+    expect(parseArchiveId(id)?.createdAt.toISOString()).toBe('2026-02-03T04:05:06.000Z')
+    expect(parseArchiveId(id)?.keyId).toBe(KEY)
+    expect(() => newArchiveId(new Date(), 'ABC')).toThrow(TypeError)
     for (const bad of [
-      '2026-02-31-000000-0123456789abcdef',
-      '2026-13-01-000000-0123456789abcdef',
-      '2026-01-01-000000-0123456789ABCDEF',
-      '../2026-01-01-000000-0123456789abcdef',
-      '2026-01-01-000000-0123456789abcdef.svbak',
+      '2026-02-31-000000-00112233445566ff-0123456789abcdef',
+      '2026-13-01-000000-00112233445566ff-0123456789abcdef',
+      '2026-01-01-000000-00112233445566ff-0123456789ABCDEF',
+      '2026-01-01-000000-00112233445566FF-0123456789abcdef',
+      '2026-01-01-000000-0123456789abcdef',
+      '../2026-01-01-000000-00112233445566ff-0123456789abcdef',
+      '2026-01-01-000000-00112233445566ff-0123456789abcdef.svbak',
       '',
     ])
       expect(parseArchiveId(bad)).toBeUndefined()
+  })
+
+  it('makes one folder per app and environment', () => {
+    expect(archiveFolder('backups', 'shop', 'production')).toBe('backups/shop/production')
+    expect(archiveFolder('backups', 'shop', '')).toBe('backups/shop/production')
+    expect(environmentFolder('Staging EU')).toBe('staging-eu')
+    expect(environmentFolder('../..')).toBe('production')
+    expect(environmentFolder('x'.repeat(50))).toHaveLength(32)
+  })
+
+  it('keeps only archives made with a key this app holds and not dated in the future', () => {
+    const now = Date.parse('2026-12-13T12:00:00Z')
+    const mine = archive('2026-12-13T01:30:00Z')
+    const other = { ...archive('2026-12-13T02:30:00Z', 1), keyId: 'ffffffffffffffff' }
+    const skewed = archive('2026-12-13T12:59:00Z', 2)
+    const planted = archive('2099-01-01T00:00:00Z', 3)
+    const { own, foreign, future } = ownArchives(
+      [planted, skewed, other, mine],
+      new Set([KEY]),
+      now,
+    )
+    expect(own).toEqual([skewed, mine])
+    expect(foreign).toEqual([other])
+    expect(future).toEqual([planted])
   })
 })

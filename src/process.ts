@@ -188,10 +188,13 @@ export function killTree(child: ChildProcess, platform: NodeJS.Platform = proces
 export function startTool(options: StartToolOptions): RunningTool {
   const [file, ...args] = options.argv
   const parentEnv = options.parentEnv ?? process.env
-  if (file === undefined || findProgram(file, parentEnv) === undefined)
+  const program = file === undefined ? undefined : findProgram(file, parentEnv)
+  if (file === undefined || program === undefined)
     throw new BackupError('backup_tool_missing', `${file ?? '(none)'} was not found on PATH.`)
   if (options.signal.aborted) throw abortError(options.signal, file)
-  const child = spawn(file, args, {
+  // The path found above, not the bare name: on Windows a bare name is looked up in the current
+  // folder first, so a planted pg_dump.exe there would run instead.
+  const child = spawn(program, args, {
     env: childEnv(parentEnv, options.env),
     stdio: [options.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     shell: false,
@@ -199,10 +202,19 @@ export function startTool(options: StartToolOptions): RunningTool {
     // POSIX: lead a process group, so a kill reaches everything the tool started.
     detached: process.platform !== 'win32',
   })
+  // Keep the tail plus the longest secret, so a secret is scrubbed whole before the tail is cut;
+  // once bytes were dropped, the first `longest` characters may hold the end of a secret whose
+  // start was dropped, so they are never shown.
+  const longest = Math.max(0, ...options.secrets.map((secret) => Buffer.byteLength(secret)))
+  const keep = STDERR_TAIL_BYTES + longest
   let stderr = Buffer.alloc(0)
+  let dropped = false
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr = Buffer.concat([stderr, chunk])
-    if (stderr.length > STDERR_TAIL_BYTES * 2) stderr = stderr.subarray(-STDERR_TAIL_BYTES)
+    if (stderr.length > keep * 2) {
+      stderr = stderr.subarray(-keep)
+      dropped = true
+    }
   })
   let spawnError: Error | undefined
   const exited = new Promise<number | null>((resolve) => {
@@ -247,9 +259,7 @@ export function startTool(options: StartToolOptions): RunningTool {
           `${file} could not be started (${(spawnError as NodeJS.ErrnoException).code ?? spawnError.name}).`,
         )
       if (code !== 0) {
-        const tail = scrub(stderr.subarray(-STDERR_TAIL_BYTES).toString('utf8'), options.secrets)
-          .replace(/[^\x20-\x7e\n\t]/g, '?')
-          .trim()
+        const tail = stderrTail(stderr, dropped ? longest : 0, options.secrets)
         throw new BackupError(
           'backup_tool_failed',
           `${file} exited with code ${code ?? 'unknown'}${tail === '' ? '.' : `:\n${tail}`}`,
@@ -257,6 +267,22 @@ export function startTool(options: StartToolOptions): RunningTool {
       }
     },
   }
+}
+
+/**
+ * What of a tool's stderr may be shown: scrubbed whole first, then (when the start was dropped)
+ * without its first `skip` characters, then the last {@link STDERR_TAIL_BYTES} characters, as
+ * printable ASCII.
+ *
+ * @example
+ * stderrTail(Buffer.from('FATAL: password authentication failed'), 0, [password])
+ */
+export function stderrTail(stderr: Buffer, skip: number, secrets: readonly string[]): string {
+  return scrub(stderr.toString('utf8'), secrets)
+    .slice(skip)
+    .slice(-STDERR_TAIL_BYTES)
+    .replace(/[^\x20-\x7e\n\t]/g, '?')
+    .trim()
 }
 
 function abortError(signal: AbortSignal, file: string): BackupError {

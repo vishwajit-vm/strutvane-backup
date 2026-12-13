@@ -98,6 +98,11 @@ ORDER BY 1;
 `
 }
 
+/** The drill role's attributes: `superuser|createrole`, as `t`/`f`. */
+export const ROLE_CHECK = `/* strutvane-backup: drill role check */
+SELECT rolsuper::text || '|' || rolcreaterole::text FROM pg_roles WHERE rolname = current_user;
+`
+
 async function* text(value: string): AsyncGenerator<Buffer> {
   yield Buffer.from(value, 'utf8')
 }
@@ -171,6 +176,29 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       signal: context.signal,
       parentEnv: context.parentEnv,
     }
+    const psql = [
+      ...toolArgv(context.tools, 'psql'),
+      '--no-password',
+      '--no-psqlrc',
+      '--quiet',
+      '--tuples-only',
+      '--no-align',
+      '--set=ON_ERROR_STOP=1',
+    ]
+    if (context.checkDrillRole === true) {
+      const role = await runToolText({
+        ...common,
+        argv: [...psql, `--dbname=${maintenance}`, '--file=-'],
+        stdin: text(ROLE_CHECK),
+      })
+      // `true|false` (PostgreSQL prints booleans cast to text in full).
+      const [superuser, createrole] = role.trim().split('|')
+      if (superuser !== 'false' || createrole !== 'false')
+        throw new BackupError(
+          'backup_invalid_config',
+          "In production the drill role must not be a superuser or have CREATEROLE: the archive's SQL runs as that role. Set BACKUP_DRILL_DB_URL to a role with only CREATEDB (README: Drills).",
+        )
+    }
     await runToolText({
       ...common,
       argv: [
@@ -200,17 +228,7 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       await restore.wait()
       const output = await runToolText({
         ...common,
-        argv: [
-          ...toolArgv(context.tools, 'psql'),
-          '--no-password',
-          '--no-psqlrc',
-          '--quiet',
-          '--tuples-only',
-          '--no-align',
-          '--set=ON_ERROR_STOP=1',
-          `--dbname=${name}`,
-          '--file=-',
-        ],
+        argv: [...psql, `--dbname=${name}`, '--file=-'],
         stdin: text(checkScript(context.tenancy.column)),
       })
       return [

@@ -52,7 +52,7 @@ Plus every file under the storage prefixes you list (`storage: { local: ['invoic
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `false`: no commands, no schedule |
-| `name` | `APP_NAME` | folder name under `path` (slugged) |
+| `name` | `APP_NAME` | folder name under `path` (slugged). Archives go to `<path>/<name>/<APP_ENV>/`, so environments sharing a bucket never mix |
 | `disk` | `BACKUP_DISK` or `local` | where archives go. **Never a public disk** (the boot refuses). Prefer a disk on another machine |
 | `path` | `backups` | key prefix on the disk |
 | `database` | `true` | include the default connection |
@@ -72,13 +72,18 @@ Plus every file under the storage prefixes you list (`storage: { local: ['invoic
 | `BACKUP_DISK` | the backup disk |
 | `BACKUP_ALLOW_RESTORE` | `true` allows `backup:restore` in production |
 | `BACKUP_DB_URL`, or `BACKUP_DB_USERNAME` + `BACKUP_DB_PASSWORD` | a dedicated backup role (default: `DB_MIGRATION_*`, else `DB_*`) |
-| `BACKUP_DRILL_DB_URL` | a server for PostgreSQL/MySQL drills (default: a temporary database on the app's server) |
+| `BACKUP_DRILL_DB_URL` | where PostgreSQL/MySQL drills create their throwaway database. **Required in production** (see "Drills"); elsewhere the default is the app's own server |
+| `BACKUP_DB_SSLMODE`, `BACKUP_DB_SSL_CA`, `BACKUP_DB_UNSAFE_NO_TLS` (and the same with `BACKUP_DRILL_DB_`) | TLS for those two URLs, by the framework's rules for `DB_SSLMODE`; unset, the `DB_*` value applies. A server on another machine in production gets `verify-full`, and plaintext is refused unless `…_UNSAFE_NO_TLS=true` |
+
+"Production" here means every `APP_ENV` except `local`, `development`, `dev`, `testing` and `test` (so `staging` is guarded like production).
 
 Generate a key yourself with `node -e "console.log('base64:' + require('node:crypto').randomBytes(32).toString('base64'))"`.
 
 ### Retention
 
-Like restic's `--keep-daily/--keep-weekly/--keep-monthly`: from newest to oldest, the newest archive of each of the last `daily` days that have archives is kept, and likewise for ISO weeks and months (UTC). An archive kept by any rule stays, and **the newest archive is always kept**, so `backup:clean` can never delete your last backup. Only files named exactly like archives are ever deleted.
+Like restic's `--keep-daily/--keep-weekly/--keep-monthly`: from newest to oldest, the newest archive of each of the last `daily` days that have archives is kept, and likewise for ISO weeks and months (UTC). An archive kept by any rule stays, and **the newest archive is always kept**, so `backup:clean` can never delete your last backup.
+
+Only files named exactly like archives of **this** app are considered: `<time>-<key id>-<random>.svbak`, where the key id is that of `BACKUP_KEY` or a key in `BACKUP_PREVIOUS_KEYS`, dated no more than an hour ahead. Archives made with another key (another app or environment sharing the bucket) and future-dated names are ignored by `list`, `clean` and the monitor, and logged as a count. Before deleting anything, `clean` checks that the newest archive it keeps really starts like one of this app's archives; otherwise it deletes nothing.
 
 ### PostgreSQL with tenancy: a backup role
 
@@ -92,23 +97,47 @@ GRANT pg_read_all_data TO shop_backup;   -- PostgreSQL 14+
 
 and set `BACKUP_DB_USERNAME=shop_backup` / `BACKUP_DB_PASSWORD=…`. The drill checks that every table with the tenant column still has row-level security enabled, forced and a policy after the restore.
 
+## Drills
+
+A drill restores an archive into a throwaway target and checks it: a temp file for SQLite, a generated `strutvane_drill_<hex>` database for PostgreSQL and MySQL, dropped afterwards whatever happened.
+
+**A dump is SQL, and a drill runs it.** Anyone who has `BACKUP_KEY` *and* write access to the backup disk can make an archive whose SQL runs with the drill's credentials (and with the restore's, on a restore). So in production a PostgreSQL/MySQL drill never runs on the app's own connection: it needs `BACKUP_DRILL_DB_URL`, and before loading anything it checks that role:
+
+- **PostgreSQL:** not a superuser and no `CREATEROLE` (roles are cluster-wide; a superuser could also run programs on the database host). It needs `CREATEDB`, and `BYPASSRLS` so the checks can count rows of tables with forced row-level security (the role owns nothing in the app's database, so this gives it nothing there):
+
+  ```sql
+  CREATE ROLE strutvane_drill LOGIN PASSWORD '…' CREATEDB BYPASSRLS;
+  ```
+
+  A separate server is better still: `BACKUP_DRILL_DB_URL=postgres://strutvane_drill:…@drill-db:5432/postgres`.
+- **MySQL/MariaDB:** the drill user must not see the app's database at all, and must not hold `SUPER`, `FILE` or `CREATE USER` (one MySQL connection can write to every database it has rights on):
+
+  ```sql
+  CREATE USER 'strutvane_drill'@'%' IDENTIFIED BY '…';
+  GRANT ALL ON `strutvane\_drill\_%`.* TO 'strutvane_drill'@'%';
+  ```
+
+Every dump is loaded with `--binary-mode --local-infile=0`, so the `mysql`/`mariadb` client runs no client commands (`\!`, `system`, `\T`) and `LOAD DATA LOCAL` can't read files of the app's host. Keep `BACKUP_KEY` as secret as the database password.
+
 ## Restoring
 
 A restore replaces **the whole database and the backed-up files for every tenant**; there is no per-tenant restore. It needs all of:
 
 1. `--force`;
 2. the phrase `restore <id>`, typed at the prompt or passed as `--confirm="restore <id>"`;
-3. in production (or with `APP_ENV` unset), `BACKUP_ALLOW_RESTORE=true` in the environment, for the duration of the restore only;
+3. in production (any `APP_ENV` but `local`, `development`, `dev`, `testing`, `test`, or unset), `BACKUP_ALLOW_RESTORE=true` in the environment, for the duration of the restore only;
 4. outside local/testing, the framework's own `--i-understand` for destructive commands.
 
 The archive is verified completely first, so a damaged or tampered archive changes nothing. Then:
 
-- **SQLite:** the copy is checked, the current database (and its `-wal`/`-shm`) is moved aside to `database.sqlite.before-restore-<time>` (kept: you can undo), and the copy takes its place. Stop the app first (`node strut down`).
+- **SQLite:** the copy is checked, the current database (and its `-wal`/`-shm`) is moved aside to `database.sqlite.before-restore-<time>-<hex>` (kept: you can undo; put back if the swap fails), and the copy takes its place. **Stop the app first** (`node strut down`): a process that still has the old file open keeps writing to it.
 - **PostgreSQL:** `pg_restore --clean --if-exists --single-transaction`: all or nothing. Owners and grants are restored as they were, so the app's runtime role must exist on the target server.
 - **MySQL/MariaDB:** the dump through the client. DDL is not transactional on MySQL: if it fails midway the database is partly restored. When in doubt, restore into an empty database first (`BACKUP_DB_URL` pointing at it).
-- **Files:** written back with their content type and visibility. Files created after the backup are left alone.
+- **Files:** only to the disks and prefixes `config/backup.ts` `storage` lists (never into the backup folder): an archive holding anything else is refused before anything is restored. Content types are kept; a file is restored public only onto a disk that `config/filesystems.ts` marks public, otherwise private. Files created after the backup are left alone.
 
-Without a working app, `backup:extract <id> --to=<new folder>` (on any machine with the package and the key) writes the decrypted entries as plain files: `database/dump.pgdump` for `pg_restore`, `database/dump.sql` for `mysql`, `database/database.sqlite`, and `storage/<disk>/<key>`. They are **not encrypted**; delete them when done.
+The archive is read twice (verify, then restore), and the second read must be the very same archive (same header, same checksums): one replaced on the disk in between fails before its database entry is complete, so the restore tool rolls back. **A restore trusts the archive's SQL** like a drill does (see "Drills").
+
+Without a working app, `backup:extract <id> --to=<new folder>` (on any machine with the package and the key) writes the decrypted entries as plain files: `database/dump.pgdump` for `pg_restore`, `database/dump.sql` for `mysql`, `database/database.sqlite`, and `storage/<disk>/<key>`. The folder must not exist yet: it is created private (0700). The files are **not encrypted**; delete them when done.
 
 ## Keys and rotation
 
@@ -141,8 +170,10 @@ Events on the app's event bus (no keys, passwords or contents in any payload): `
 - **Encryption at rest:** AES-256-GCM in the STREAM construction (as in age): a fresh key per archive (HKDF with a random salt), an authenticated header, numbered chunks and a final-chunk flag, so any changed, reordered, cut or appended byte is detected before any of it is used. A manifest of SHA-256 checksums is checked too, and its id must match the archive's name.
 - **Credentials never on a command line** (`ps` would show them): `PGPASSWORD` / `MYSQL_PWD` in the tool's environment only, and that environment holds nothing else of the app's (no `APP_KEY`, no `BACKUP_KEY`). Tool errors are scrubbed of passwords before they reach a log or a message.
 - **No plaintext left behind:** PostgreSQL and MySQL dumps stream straight into the cipher. SQLite's snapshot lives in a private 0700 folder that is removed on success, failure, timeout or Ctrl+C; a failed run deletes its partial archive.
-- **Strict reading:** only plain-file entries with paths of the framework's storage-key grammar (no `..`, no absolute or Windows paths, no links, folders or devices), no duplicates, limits on size and entry count while streaming (a decompression bomb stops at the limit). `extract` writes only into a new or empty folder and never overwrites or follows an existing file.
-- **Drills never touch your data:** SQLite drills use temp files; PostgreSQL/MySQL drills use a generated `strutvane_drill_*` database that is dropped afterwards, whatever happened.
+- **Strict reading:** only plain-file entries with paths of the framework's storage-key grammar (no `..`, no absolute or Windows paths, no links, folders or devices), no duplicates, limits on size and entry count while streaming (a decompression bomb stops at the limit). An archive's name must name the key in its header. `extract` writes only into a folder it creates (0700) and never overwrites or follows an existing file.
+- **Verify, then act, on the same bytes:** restore, drill and extract pin the second read to the first one's header and checksums.
+- **Drills never touch your data:** SQLite drills use temp files; PostgreSQL/MySQL drills use a generated `strutvane_drill_*` database that is dropped afterwards, whatever happened, and in production a separate, checked drill role (see "Drills").
+- **Untrusted disk contents:** `status.json` is checked field by field (a malformed or future-dated one is a monitor problem), and planted archive names are ignored (see "Retention").
 
 ## Not in 0.1
 

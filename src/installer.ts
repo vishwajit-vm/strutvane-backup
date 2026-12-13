@@ -23,7 +23,12 @@ import { randomBytes } from 'node:crypto'
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
 import { CONFIG_PATH, CONFIG_SOURCE } from './install/stubs.ts'
 
-const REMOVABLE_ENV_KEYS = ['BACKUP_DISK', 'BACKUP_ALLOW_RESTORE'] as const
+const REMOVABLE_ENV_KEYS = [
+  'BACKUP_DISK',
+  'BACKUP_ALLOW_RESTORE',
+  'BACKUP_DB_URL',
+  'BACKUP_DRILL_DB_URL',
+] as const
 const PROVIDER = { specifier: '@strutvane/backup/provider', name: 'BackupServiceProvider' }
 const CONFIG = { specifier: './backup.ts', name: 'backup' }
 
@@ -61,6 +66,18 @@ export const installer: DevkitInstaller = {
         value: 'false',
         comment:
           'Set to true only while restoring in production (backup:restore refuses otherwise)',
+      },
+      {
+        key: 'BACKUP_DB_URL',
+        value: '',
+        comment:
+          'Optional: the role pg_dump/mysqldump connect as (PostgreSQL with tenancy: a role with BYPASSRLS). Empty: DB_MIGRATION_*, else DB_*',
+      },
+      {
+        key: 'BACKUP_DRILL_DB_URL',
+        value: '',
+        comment:
+          'Where restore drills create their throwaway database. Required in production for PostgreSQL/MySQL: a role that can only create databases',
       },
     ])
     await ctx.app.addProvider(PROVIDER)

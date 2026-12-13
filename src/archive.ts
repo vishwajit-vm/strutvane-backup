@@ -231,6 +231,11 @@ export interface ReadArchiveOptions {
         },
   ) => EntrySink | undefined | Promise<EntrySink | undefined>
   readonly onHeader?: (header: ArchiveHeader) => void
+  /**
+   * The manifest an earlier pass verified: each entry must match it (path, size, sha256) before
+   * its sink is ended, so a sink never sees a clean end of bytes that differ.
+   */
+  readonly expect?: Manifest
 }
 
 /**
@@ -305,8 +310,17 @@ async function readEntries(reader: ByteReader, options: ReadArchiveOptions): Pro
       size += chunk
       await sink?.write(Buffer.from(bytes))
     }
+    const sha256 = hash.digest('hex')
+    if (options.expect !== undefined) {
+      const expected = options.expect.entries.find((entry) => entry.path === path)
+      if (expected === undefined || expected.size !== size || expected.sha256 !== sha256)
+        throw new BackupError(
+          'backup_archive_mismatch',
+          `The entry ${JSON.stringify(path.slice(0, 120))} changed since the archive was verified.`,
+        )
+    }
     await sink?.end()
-    seen.set(path, { size, sha256: hash.digest('hex') })
+    seen.set(path, { size, sha256 })
   }
   const length = (await reader.read(4)).readUInt32BE(0)
   if (length > MAX_MANIFEST_BYTES)

@@ -118,20 +118,23 @@ describe('storage listings', () => {
   })
 
   it('lists archives across pages and ignores everything else', async () => {
+    const k = '00112233445566ff'
     const disk = pagedDisk([
-      'backups/shop/2026-12-13-013000-0123456789abcdef.svbak',
-      'backups/shop/2026-12-12-013000-0123456789abcdef.svbak',
-      'backups/shop/2026-12-11-013000-0123456789abcdef.svbak',
-      'backups/shop/sub/2026-12-10-013000-0123456789abcdef.svbak',
-      'backups/shop/status.json',
-      'backups/shopping/2026-12-09-013000-0123456789abcdef.svbak',
+      `backups/shop/production/2026-12-13-013000-${k}-0123456789abcdef.svbak`,
+      `backups/shop/production/2026-12-12-013000-${k}-0123456789abcdef.svbak`,
+      `backups/shop/production/2026-12-11-013000-${k}-0123456789abcdef.svbak`,
+      `backups/shop/production/sub/2026-12-10-013000-${k}-0123456789abcdef.svbak`,
+      'backups/shop/production/2026-12-10-013000-0123456789abcdef.svbak',
+      'backups/shop/production/status.json',
+      `backups/shop/productionx/2026-12-09-013000-${k}-0123456789abcdef.svbak`,
     ])
-    const archives = await listArchives(disk, 'backups/shop')
+    const archives = await listArchives(disk, 'backups/shop/production')
     expect(archives.map((a) => a.id)).toEqual([
-      '2026-12-13-013000-0123456789abcdef',
-      '2026-12-12-013000-0123456789abcdef',
-      '2026-12-11-013000-0123456789abcdef',
+      `2026-12-13-013000-${k}-0123456789abcdef`,
+      `2026-12-12-013000-${k}-0123456789abcdef`,
+      `2026-12-11-013000-${k}-0123456789abcdef`,
     ])
+    expect(archives.every((a) => a.keyId === k)).toBe(true)
   })
 })
 

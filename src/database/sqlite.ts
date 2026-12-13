@@ -9,7 +9,9 @@
  *   `foreign_key_check` must be empty, and every table's row count must equal the manifest's.
  * - **Restore:** the copy is written next to the database (same folder, so the final rename is
  *   atomic), checked, the current file and its `-wal`/`-shm` are moved aside to
- *   `<file>.before-restore-<stamp>`, then the copy is renamed into place. The old file is kept.
+ *   `<file>.before-restore-<stamp>-<hex>`, then the copy is renamed into place (everything moved
+ *   is put back if that fails). The old file is kept. Stop the app first: a process that still
+ *   has the old file open keeps writing to it, not to the restored one.
  *
  * @module
  */
@@ -185,17 +187,21 @@ export const sqliteEngine: DatabaseEngineDriver = {
       } finally {
         db.close()
       }
-      const aside = `${filename}.before-restore-${stamp}`
-      if (existsSync(filename)) {
-        await rename(filename, aside)
-        for (const suffix of ['-wal', '-shm', '-journal'])
-          if (existsSync(filename + suffix)) await rename(filename + suffix, aside + suffix)
-      }
+      // Unique, so two restores in the same second never overwrite the first one's saved copy.
+      const aside = `${filename}.before-restore-${stamp}-${randomBytes(3).toString('hex')}`
+      const moved: (readonly [string, string])[] = []
       try {
+        if (existsSync(filename))
+          for (const suffix of ['', '-wal', '-shm', '-journal'])
+            if (existsSync(filename + suffix)) {
+              await rename(filename + suffix, aside + suffix)
+              moved.push([filename + suffix, aside + suffix])
+            }
         await rename(incoming, filename)
       } catch (error) {
-        // Put the previous database back: a failed restore must leave the app as it was.
-        if (existsSync(aside) && !existsSync(filename)) await rename(aside, filename)
+        // Put everything back that was moved: a failed restore must leave the app as it was.
+        for (const [from, to] of moved.reverse())
+          if (!existsSync(from)) await rename(to, from).catch(() => undefined)
         throw error
       }
       return {

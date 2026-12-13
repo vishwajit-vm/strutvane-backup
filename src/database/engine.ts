@@ -25,6 +25,13 @@ export interface EngineContext {
   readonly tenancy: { readonly enabled: boolean; readonly column: string }
   /** Where a drill restores to, when not the app's own server (`BACKUP_DRILL_DB_URL`). */
   readonly drillTarget?: DatabaseTarget | undefined
+  /**
+   * Production: before a drill loads an archive's SQL, prove the drill connection can't reach
+   * beyond its throwaway database (not a superuser or `CREATEROLE` on PostgreSQL; no sight of
+   * the app's database and no `SUPER`/`FILE` on MySQL). The archive's SQL is only as trusted as
+   * whoever can write to the backup disk with the key.
+   */
+  readonly checkDrillRole?: boolean | undefined
   /** The parent environment tools are cut from (`process.env`; tests pass their own). */
   readonly parentEnv: Readonly<Record<string, string | undefined>>
 }

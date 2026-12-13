@@ -13,19 +13,20 @@
  *
  * @module
  */
-import { mkdir, open, readdir, stat } from 'node:fs/promises'
+import { mkdir, open } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { StorageManager } from '@strutvane/framework'
 import type { Logger, StorageDisk } from '@strutvane/framework/contracts'
-import { archiveStream, type EntrySink, readArchive } from './archive.ts'
+import { archiveStream, type EntrySink, type ReadArchiveOptions, readArchive } from './archive.ts'
 import { Channel } from './channel.ts'
+import { type ArchiveHeader, HEADER_BYTES, parseHeader } from './crypto.ts'
 import type { DatabaseEngineDriver, DrillCheck, Dump, EngineContext } from './database/engine.ts'
 import { mysqlEngine } from './database/mysql.ts'
 import { pgsqlEngine } from './database/pgsql.ts'
 import { sqliteEngine } from './database/sqlite.ts'
-import { type DatabaseTarget, parseDatabaseUrl, resolveTarget } from './database/target.ts'
+import { type DatabaseTarget, resolveDrillTarget, resolveTarget } from './database/target.ts'
 import { asBackupError, BackupError } from './errors.ts'
 import { BACKUP_EVENTS, type EmitEvent } from './events.ts'
 import { type BackupKeyring, backupKeyring } from './keys.ts'
@@ -42,9 +43,12 @@ import {
   type ArchiveInfo,
   archiveFolder,
   EXTENSION,
+  FUTURE_SKEW_MS,
   findArchive,
   listArchives,
   newArchiveId,
+  ownArchives,
+  parseArchiveId,
   storageEntries,
 } from './storage.ts'
 import { privateTempDir } from './temp.ts'
@@ -153,6 +157,39 @@ export interface HealthReport {
   readonly status: BackupStatus
 }
 
+/** What the first pass of a verify-then-act operation established. */
+interface VerifiedArchive {
+  readonly header: ArchiveHeader
+  readonly manifest: Manifest
+}
+
+/**
+ * The environments that are *not* production. Everything else counts as production (`staging`,
+ * `Production`, `live`, a typo…): a guard that fails closed.
+ */
+const NON_PRODUCTION: ReadonlySet<string> = new Set([
+  'local',
+  'development',
+  'dev',
+  'testing',
+  'test',
+])
+
+/**
+ * Is `APP_ENV` a production environment, for the restore and drill guards? Only `local`,
+ * `development`, `dev`, `testing` and `test` are not.
+ *
+ * @example
+ * isProduction('staging') // true
+ */
+export function isProduction(environment: string): boolean {
+  return !NON_PRODUCTION.has(environment.trim().toLowerCase())
+}
+
+/** A plain MIME type (`text/plain; charset=utf-8`); anything else is not restored as one. */
+const CONTENT_TYPE =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}(\s*;\s*[a-z0-9_-]{1,32}=[a-z0-9_.-]{1,64})*$/i
+
 const DEFAULT_ENGINES: Readonly<Record<DatabaseEngine, DatabaseEngineDriver>> = {
   sqlite: sqliteEngine,
   pgsql: pgsqlEngine,
@@ -243,7 +280,7 @@ export class BackupManager {
 
   constructor(options: BackupManagerOptions) {
     this.#options = options
-    this.#folder = archiveFolder(options.settings.path, options.settings.name)
+    this.#folder = archiveFolder(options.settings.path, options.settings.name, options.environment)
   }
 
   /** The resolved settings. */
@@ -272,6 +309,30 @@ export class BackupManager {
     return backupKeyring(this.#options.env)
   }
 
+  /**
+   * Every archive-shaped key in the folder, and this app's own (a key it holds, not dated in the
+   * future). What is ignored is logged as a count: a planted or foreign archive is worth knowing
+   * about, never worth acting on.
+   */
+  async #archives(
+    keyring: BackupKeyring,
+  ): Promise<{ readonly all: ArchiveInfo[]; readonly own: ArchiveInfo[] }> {
+    const all = await listArchives(this.#disk(), this.#folder)
+    const ids = new Set([keyring.current, ...keyring.previous].map((k) => k.id.toString('hex')))
+    const { own, foreign, future } = ownArchives(all, ids, this.#options.now())
+    if (foreign.length > 0 || future.length > 0)
+      this.#options.logger.warn('backup: ignored archives this app did not make', {
+        otherKey: foreign.length,
+        future: future.length,
+      })
+    return { all, own }
+  }
+
+  async #find(keyring: BackupKeyring, id: string | undefined): Promise<ArchiveInfo> {
+    const { all, own } = await this.#archives(keyring)
+    return findArchive(all, own, id)
+  }
+
   #signal(signal: AbortSignal | undefined): AbortSignal {
     const timeout = AbortSignal.timeout(this.#options.settings.timeoutMinutes * 60_000)
     return signal === undefined ? timeout : AbortSignal.any([timeout, signal])
@@ -290,18 +351,10 @@ export class BackupManager {
   }
 
   #drillTarget(target: DatabaseTarget): DatabaseTarget | undefined {
-    const url = this.#options.env('BACKUP_DRILL_DB_URL')?.trim()
-    if (url === undefined || url === '') return undefined
-    const parts = parseDatabaseUrl(url, 'BACKUP_DRILL_DB_URL')
-    return {
-      engine: target.engine,
-      host: parts.host || undefined,
-      port: parts.port,
-      database: parts.database || undefined,
-      username: parts.username,
-      password: parts.password,
-      sslMode: parts.sslMode,
-    }
+    return resolveDrillTarget(
+      { basePath: this.#options.basePath, env: this.#options.env, config: this.#options.config },
+      target,
+    )
   }
 
   #context(target: DatabaseTarget, signal: AbortSignal, tempDir: string): EngineContext {
@@ -313,6 +366,7 @@ export class BackupManager {
       tempDir,
       tenancy: this.#options.tenancy,
       drillTarget: drill,
+      checkDrillRole: isProduction(this.#options.environment),
       parentEnv: this.#options.parentEnv ?? process.env,
     }
   }
@@ -341,14 +395,17 @@ export class BackupManager {
   ): Promise<RunResult> {
     const settings = this.#options.settings
     const started = this.#options.now()
-    const id = newArchiveId(new Date(started))
-    const key = `${this.#folder}/${id}${EXTENSION}`
+    let id: string | undefined
     const logger = this.#options.logger
     let wrote = false
+    let written = ''
     let disk: StorageDisk | undefined
     const temp = await privateTempDir(settings.tempDirectory)
     try {
       const keyring = this.#keyring()
+      const archiveId = newArchiveId(new Date(started), keyring.current.id.toString('hex'))
+      id = archiveId
+      const key = `${this.#folder}/${archiveId}${EXTENSION}`
       disk = this.#disk()
       const includeDatabase = settings.database && options.only !== 'storage'
       const includeFiles =
@@ -359,7 +416,7 @@ export class BackupManager {
       const signal = this.#signal(options.signal)
       const target = includeDatabase ? this.#target() : undefined
       logger.info('backup: run started', {
-        id,
+        id: archiveId,
         disk: settings.disk,
         database: target?.engine ?? null,
       })
@@ -400,7 +457,7 @@ export class BackupManager {
         manifest = {
           format: 'strutvane-backup',
           version: 1,
-          id,
+          id: archiveId,
           createdAt: new Date(started).toISOString(),
           app: settings.name,
           environment: this.#options.environment,
@@ -415,6 +472,7 @@ export class BackupManager {
         Readable.from(archiveStream(entries(), finish, keyring.current)),
       ) as unknown as ReadableStream<Uint8Array>
       wrote = true
+      written = key
       let stored: Awaited<ReturnType<StorageDisk['put']>>
       try {
         stored = await disk.put(key, body, {
@@ -431,11 +489,19 @@ export class BackupManager {
           'The archive was stored without its manifest.',
         )
       const durationMs = this.#options.now() - started
-      const archive: ArchiveInfo = { id, key, size: stored.size, createdAt: new Date(started) }
-      logger.info('backup: run finished', { id, bytes: stored.size, durationMs, files })
-      await this.#writeStatus({ lastRun: { at: new Date(started).toISOString(), ok: true, id } })
+      const archive: ArchiveInfo = {
+        id: archiveId,
+        key,
+        size: stored.size,
+        createdAt: new Date(started),
+        keyId: keyring.current.id.toString('hex'),
+      }
+      logger.info('backup: run finished', { id: archiveId, bytes: stored.size, durationMs, files })
+      await this.#writeStatus({
+        lastRun: { at: new Date(started).toISOString(), ok: true, id: archiveId },
+      })
       await this.#emit(BACKUP_EVENTS.succeeded, {
-        id,
+        id: archiveId,
         disk: settings.disk,
         key,
         bytes: stored.size,
@@ -446,14 +512,14 @@ export class BackupManager {
       return { archive, manifest, durationMs }
     } catch (error) {
       const failure = asBackupError(error, 'backup_storage_failed')
-      if (wrote && disk !== undefined) await disk.delete(key).catch(() => undefined)
+      if (wrote && disk !== undefined) await disk.delete(written).catch(() => undefined)
       const durationMs = this.#options.now() - started
-      logger.error('backup: run failed', { id, code: failure.code, durationMs })
+      logger.error('backup: run failed', { id: id ?? null, code: failure.code, durationMs })
       await this.#writeStatus({
         lastRun: { at: new Date(started).toISOString(), ok: false, code: failure.code },
       })
       await this.#emit(BACKUP_EVENTS.failed, {
-        id,
+        ...(id === undefined ? {} : { id }),
         code: failure.code,
         message: failure.message,
         durationMs,
@@ -470,16 +536,26 @@ export class BackupManager {
    * @example
    * for (const archive of await manager.list()) print(archive.id)
    */
-  list(): Promise<ArchiveInfo[]> {
-    return listArchives(this.#disk(), this.#folder)
+  async list(): Promise<ArchiveInfo[]> {
+    return (await this.#archives(this.#keyring())).own
   }
 
+  /**
+   * Read one archive through the strict reader. The header's key id must be the one the name
+   * says. A later pass of a verify-then-act operation passes `pass`, the first pass's header and
+   * manifest: the archive must still be the very same one (same random salt, so a swapped file
+   * fails at its first chunk), and every entry must match the verified checksums before its sink
+   * is ended, so a restore tool gets an error, not an end of input, and rolls back.
+   */
   async #read(
     archive: ArchiveInfo,
     keyring: BackupKeyring,
     signal: AbortSignal,
-    onEntry?: Parameters<typeof readArchive>[1]['onEntry'],
-    onKey?: (keyId: string) => void,
+    options: {
+      readonly onEntry?: ReadArchiveOptions['onEntry']
+      readonly onHeader?: (header: ArchiveHeader) => void
+      readonly pass?: VerifiedArchive
+    } = {},
   ): Promise<Manifest> {
     const limits = this.#options.settings.limits
     if (archive.size > limits.maxBytes)
@@ -493,14 +569,45 @@ export class BackupManager {
     } catch (error) {
       throw asBackupError(error, 'backup_storage_failed')
     }
+    const pass = options.pass
     return readArchive(fromWeb(stream, signal), {
       keyring,
       id: archive.id,
       maxBytes: limits.maxBytes,
       maxEntries: limits.maxEntries,
-      ...(onEntry === undefined ? {} : { onEntry }),
-      ...(onKey === undefined ? {} : { onHeader: (header) => onKey(header.keyId.toString('hex')) }),
+      ...(options.onEntry === undefined ? {} : { onEntry: options.onEntry }),
+      ...(pass === undefined ? {} : { expect: pass.manifest }),
+      onHeader: (header) => {
+        if (header.keyId.toString('hex') !== archive.keyId)
+          throw new BackupError(
+            'backup_archive_mismatch',
+            `The archive ${archive.id} names key ${archive.keyId} but was made with another.`,
+          )
+        if (pass !== undefined && !header.bytes.equals(pass.header.bytes))
+          throw new BackupError(
+            'backup_archive_mismatch',
+            `The archive ${archive.id} was replaced on the disk after it was verified.`,
+          )
+        options.onHeader?.(header)
+      },
     })
+  }
+
+  /** The first, checking pass of a verify-then-act operation. */
+  async #verifyPass(
+    archive: ArchiveInfo,
+    keyring: BackupKeyring,
+    signal: AbortSignal,
+  ): Promise<VerifiedArchive> {
+    let header: ArchiveHeader | undefined
+    const manifest = await this.#read(archive, keyring, signal, {
+      onHeader: (h) => {
+        header = h
+      },
+    })
+    if (header === undefined)
+      throw new BackupError('backup_archive_invalid', 'The archive has no header.')
+    return { header, manifest }
   }
 
   /**
@@ -518,18 +625,13 @@ export class BackupManager {
     readonly keyId: string
   }> {
     const keyring = this.#keyring()
-    const archive = await findArchive(this.#disk(), this.#folder, id)
-    let keyId = ''
-    const manifest = await this.#read(
+    const archive = await this.#find(keyring, id)
+    const { manifest, header } = await this.#verifyPass(
       archive,
       keyring,
       this.#signal(options.signal),
-      undefined,
-      (k) => {
-        keyId = k
-      },
     )
-    return { archive, manifest, keyId }
+    return { archive, manifest, keyId: header.keyId.toString('hex') }
   }
 
   /**
@@ -541,10 +643,15 @@ export class BackupManager {
   async clean(
     options: { readonly dryRun?: boolean } = {},
   ): Promise<{ readonly deleted: readonly ArchiveInfo[]; readonly kept: readonly ArchiveInfo[] }> {
+    const keyring = this.#keyring()
     const disk = this.#disk()
-    const archives = await listArchives(disk, this.#folder)
-    const { keep, remove } = selectForDeletion(archives, this.#options.settings.retention)
+    const { own } = await this.#archives(keyring)
+    const { keep, remove } = selectForDeletion(own, this.#options.settings.retention)
     if (options.dryRun === true) return { deleted: remove, kept: keep }
+    // Deleting is only safe when what is kept is real: the newest kept archive must at least
+    // start like one of ours (header, key id). A file planted with a good-looking name is not.
+    const newest = keep[0]
+    if (remove.length > 0 && newest !== undefined) await this.#checkHeader(disk, newest, keyring)
     const deleted: ArchiveInfo[] = []
     for (const archive of remove) {
       try {
@@ -566,6 +673,42 @@ export class BackupManager {
     return { deleted, kept: keep }
   }
 
+  /** Read only the header of `archive` and check it is one of ours (`backup_archive_invalid`). */
+  async #checkHeader(
+    disk: StorageDisk,
+    archive: ArchiveInfo,
+    keyring: BackupKeyring,
+  ): Promise<void> {
+    const refuse = (why: string): BackupError =>
+      new BackupError(
+        'backup_archive_invalid',
+        `Nothing was deleted: the newest archive ${archive.id} ${why}.`,
+      )
+    let head = Buffer.alloc(0)
+    try {
+      const reader = (await disk.get(archive.key)).getReader()
+      try {
+        while (head.length < HEADER_BYTES) {
+          const { done, value } = await reader.read()
+          if (done) break
+          head = Buffer.concat([head, value])
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined)
+      }
+    } catch (error) {
+      throw asBackupError(error, 'backup_storage_failed')
+    }
+    let header: ArchiveHeader
+    try {
+      header = parseHeader(head)
+    } catch {
+      throw refuse('is not a backup archive')
+    }
+    if (header.keyId.toString('hex') !== archive.keyId || keyring.byId(header.keyId) === undefined)
+      throw refuse('was not made with the key its name says')
+  }
+
   /**
    * Restore an archive (default: the newest) into a throwaway target and check it (RFC §8).
    * Never touches the app's database; storage entries are checked by hash, not written.
@@ -579,10 +722,11 @@ export class BackupManager {
     let archive: ArchiveInfo | undefined
     try {
       const keyring = this.#keyring()
-      archive = await findArchive(this.#disk(), this.#folder, id)
+      archive = await this.#find(keyring, id)
       const signal = this.#signal(options.signal)
       const found = archive
-      const manifest = await this.#read(found, keyring, signal)
+      const pass = await this.#verifyPass(found, keyring, signal)
+      const manifest = pass.manifest
       const checks: DrillCheck[] = [
         {
           name: 'archive',
@@ -601,11 +745,23 @@ export class BackupManager {
           )
         const engine = this.#engine(database.engine)
         const context = this.#context({ ...target, engine: database.engine }, signal, temp.path)
+        // A drill loads the archive's SQL. In production it never does so on the app's own
+        // connection: it needs a server connection of its own, checked by the engine.
+        if (
+          database.engine !== 'sqlite' &&
+          context.drillTarget === undefined &&
+          isProduction(this.#options.environment)
+        )
+          throw new BackupError(
+            'backup_invalid_config',
+            'In production a drill needs its own connection: set BACKUP_DRILL_DB_URL to a role that can only create databases (README: Drills).',
+          )
         const engineChecks = await feed(
           (channel) =>
-            this.#read(found, keyring, signal, (entry) =>
-              entry.kind === 'database' ? channel : undefined,
-            ),
+            this.#read(found, keyring, signal, {
+              pass,
+              onEntry: (entry) => (entry.kind === 'database' ? channel : undefined),
+            }),
           (channel) => engine.drill(context, channel, manifest),
         )
         checks.push(...engineChecks)
@@ -672,9 +828,10 @@ export class BackupManager {
     id: string,
     options: { readonly force: boolean; readonly confirmation: string | undefined },
   ): void {
-    const environment = this.#options.environment
-    const production = environment === '' || environment === 'production' || environment === 'prod'
-    if (production && this.#options.env('BACKUP_ALLOW_RESTORE')?.trim().toLowerCase() !== 'true')
+    if (
+      isProduction(this.#options.environment) &&
+      this.#options.env('BACKUP_ALLOW_RESTORE')?.trim().toLowerCase() !== 'true'
+    )
       throw new BackupError(
         'backup_restore_refused',
         'Restoring is refused in production unless BACKUP_ALLOW_RESTORE=true.',
@@ -709,11 +866,12 @@ export class BackupManager {
   }> {
     this.assertRestoreAllowed(id, options)
     const keyring = this.#keyring()
-    const archive = await findArchive(this.#disk(), this.#folder, id)
+    const archive = await this.#find(keyring, id)
     const signal = this.#signal(options.signal)
     const temp = await privateTempDir(this.#options.settings.tempDirectory)
     try {
-      const manifest = await this.#read(archive, keyring, signal)
+      const pass = await this.#verifyPass(archive, keyring, signal)
+      const manifest = pass.manifest
       const withDatabase = manifest.database !== null && options.only !== 'storage'
       const withFiles = options.only !== 'database'
       let target: DatabaseTarget | undefined
@@ -725,6 +883,7 @@ export class BackupManager {
             `The archive holds a ${manifest.database.engine} database but the app uses ${target.engine}.`,
           )
       }
+      if (withFiles) this.#assertRestorableFiles(manifest)
       this.#options.logger.warn('backup: restore started', {
         id,
         database: withDatabase,
@@ -743,8 +902,13 @@ export class BackupManager {
             key,
             Readable.toWeb(Readable.from(channel)) as unknown as ReadableStream<Uint8Array>,
             {
-              ...(entry?.contentType === undefined ? {} : { contentType: entry.contentType }),
-              visibility: entry?.visibility ?? 'private',
+              ...(entry?.contentType !== undefined && CONTENT_TYPE.test(entry.contentType)
+                ? { contentType: entry.contentType }
+                : {}),
+              // Public only where the disk itself is public: an archive never makes a file of a
+              // private disk world-readable.
+              visibility:
+                entry?.visibility === 'public' && this.#isPublicDisk(disk) ? 'public' : 'private',
             },
           )
         put.catch(() => channel.abandon())
@@ -762,9 +926,8 @@ export class BackupManager {
           },
         }
       }
-      const onFile = (
-        entry: Parameters<NonNullable<Parameters<typeof readArchive>[1]['onEntry']>>[0],
-      ) => (withFiles && entry.kind === 'file' ? fileSink(entry.disk, entry.key) : undefined)
+      const onFile = (entry: Parameters<NonNullable<ReadArchiveOptions['onEntry']>>[0]) =>
+        withFiles && entry.kind === 'file' ? fileSink(entry.disk, entry.key) : undefined
       let detail = ''
       if (withDatabase && target !== undefined && manifest.database !== null) {
         const engine = this.#engine(manifest.database.engine)
@@ -777,16 +940,17 @@ export class BackupManager {
         detail = (
           await feed(
             (channel) =>
-              this.#read(archive, keyring, signal, (entry) =>
-                entry.kind === 'database' ? channel : undefined,
-              ),
+              this.#read(archive, keyring, signal, {
+                pass,
+                onEntry: (entry) => (entry.kind === 'database' ? channel : undefined),
+              }),
             (channel) => engine.restore(context, channel),
           )
         ).detail
       }
       if (withFiles && manifest.entries.some((entry) => entry.kind === 'file'))
         try {
-          await this.#read(archive, keyring, signal, onFile)
+          await this.#read(archive, keyring, signal, { pass, onEntry: onFile })
         } catch (error) {
           // A failure in the middle of a file: end its upload with the error, so the disk
           // discards the partial file instead of waiting for bytes that never come.
@@ -806,7 +970,38 @@ export class BackupManager {
   }
 
   /**
-   * Decrypt an archive into a new or empty folder, for a manual recovery (RFC §8): plain files
+   * Refuse (before anything is restored) a file outside the configured `storage` prefixes, or
+   * inside the backup folder: an archive decides *what* comes back, never *where* it may go.
+   */
+  #assertRestorableFiles(manifest: Manifest): void {
+    const settings = this.#options.settings
+    for (const entry of manifest.entries) {
+      if (entry.kind !== 'file' || entry.disk === undefined || entry.key === undefined) continue
+      const { disk, key } = entry
+      const prefixes = Object.hasOwn(settings.storage, disk) ? settings.storage[disk] : undefined
+      const inside =
+        prefixes?.some(
+          (prefix) => prefix === '' || key === prefix || key.startsWith(`${prefix}/`),
+        ) === true
+      const backupFolder = disk === settings.disk && key.startsWith(`${settings.path}/`)
+      if (!inside || backupFolder)
+        throw new BackupError(
+          'backup_restore_refused',
+          `The archive holds ${JSON.stringify(`${disk}:${key}`.slice(0, 120))}, outside the storage paths config/backup.ts backs up: nothing was restored.`,
+        )
+    }
+  }
+
+  #isPublicDisk(disk: string): boolean {
+    try {
+      return this.#options.config(`filesystems.disks.${disk}.visibility`) === 'public'
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Decrypt an archive into a new folder, for a manual recovery (RFC §8): plain files
    * only, every path checked to stay inside the folder, nothing overwritten.
    *
    * @example
@@ -820,17 +1015,20 @@ export class BackupManager {
     const root = resolve(this.#options.basePath, to)
     await prepareEmptyFolder(root)
     const keyring = this.#keyring()
-    const archive = await findArchive(this.#disk(), this.#folder, id)
+    const archive = await this.#find(keyring, id)
     const signal = this.#signal(options.signal)
-    await this.#read(archive, keyring, signal)
+    const pass = await this.#verifyPass(archive, keyring, signal)
     let entries = 0
     const open: { close(): Promise<void> }[] = []
     try {
-      await this.#read(archive, keyring, signal, async (entry) => {
-        const sink = await openInside(root, entry.path)
-        open.push(sink)
-        entries += 1
-        return sink
+      await this.#read(archive, keyring, signal, {
+        pass,
+        onEntry: async (entry) => {
+          const sink = await openInside(root, entry.path)
+          open.push(sink)
+          entries += 1
+          return sink
+        },
       })
     } finally {
       // A failure in the middle of an entry leaves its file open: close every handle.
@@ -846,10 +1044,18 @@ export class BackupManager {
    * (await manager.status()).lastRun?.ok
    */
   async status(): Promise<BackupStatus> {
+    return (await this.#readStatus()).status
+  }
+
+  /**
+   * `status.json`, checked field by field: it lives on a disk others may write to, so it is
+   * untrusted input. `readable: false` when it exists but is not a status this package wrote.
+   */
+  async #readStatus(): Promise<{ readonly status: BackupStatus; readonly readable: boolean }> {
     try {
       const disk = this.#disk()
       const key = `${this.#folder}/${STATUS_FILE}`
-      if (!(await disk.exists(key))) return {}
+      if (!(await disk.exists(key))) return { status: {}, readable: true }
       const reader = (await disk.get(key)).getReader()
       const parts: Uint8Array[] = []
       let size = 0
@@ -859,14 +1065,14 @@ export class BackupManager {
         size += value.byteLength
         if (size > STATUS_MAX_BYTES) {
           await reader.cancel()
-          return {}
+          return { status: {}, readable: false }
         }
         parts.push(value)
       }
-      const parsed: unknown = JSON.parse(Buffer.concat(parts).toString('utf8'))
-      return typeof parsed === 'object' && parsed !== null ? (parsed as BackupStatus) : {}
+      const status = parseStatus(JSON.parse(Buffer.concat(parts).toString('utf8')))
+      return status === undefined ? { status: {}, readable: false } : { status, readable: true }
     } catch {
-      return {}
+      return { status: {}, readable: false }
     }
   }
 
@@ -897,11 +1103,23 @@ export class BackupManager {
    * const report = await manager.health()
    */
   async health(): Promise<HealthReport> {
-    const archives = await this.list()
-    const status = await this.status()
+    const problems: string[] = []
+    let archives: ArchiveInfo[] = []
+    try {
+      archives = await this.list()
+    } catch (error) {
+      problems.push(
+        `the backups cannot be listed (${asBackupError(error, 'backup_storage_failed').code})`,
+      )
+    }
+    const { status, readable } = await this.#readStatus()
     const now = this.#options.now()
     const monitor = this.#options.settings.monitor
-    const problems: string[] = []
+    if (!readable) problems.push('status.json is unreadable or malformed')
+    const future = [status.lastRun?.at, status.lastDrill?.at].some(
+      (at) => at !== undefined && Date.parse(at) > now + FUTURE_SKEW_MS,
+    )
+    if (future) problems.push('status.json is dated in the future')
     const newest = archives[0]
     if (newest === undefined) problems.push('there is no backup')
     else if (now - newest.createdAt.getTime() > monitor.maxAgeHours * 3_600_000)
@@ -927,23 +1145,62 @@ export class BackupManager {
   }
 }
 
+const STATUS_CODE = /^[a-z][a-z0-9_]{0,63}$/
+
+/** One outcome of `status.json`: `undefined` when absent, `null` when malformed. */
+function parseOutcome(value: unknown): BackupStatus['lastRun'] | null {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { at, ok, id, code, ...rest } = value as Record<string, unknown>
+  if (Object.keys(rest).length > 0) return null
+  if (typeof at !== 'string' || at.length > 40 || !Number.isFinite(Date.parse(at))) return null
+  if (typeof ok !== 'boolean') return null
+  if (id !== undefined && (typeof id !== 'string' || parseArchiveId(id) === undefined)) return null
+  if (code !== undefined && (typeof code !== 'string' || !STATUS_CODE.test(code))) return null
+  return {
+    at,
+    ok,
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof code === 'string' ? { code } : {}),
+  }
+}
+
 /**
- * Make `root` an empty folder of ours, or refuse (`backup_extract_refused`): it must not exist
- * yet, or be an empty folder (never a file, never a non-empty folder).
+ * Check what `status.json` holds, strictly (`undefined` for anything else): an unknown field, a
+ * non-boolean `ok` or an unparsable date is not a status this package wrote.
+ */
+function parseStatus(value: unknown): BackupStatus | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { lastRun, lastDrill, ...rest } = value as Record<string, unknown>
+  if (Object.keys(rest).length > 0) return undefined
+  const run = parseOutcome(lastRun)
+  const drill = parseOutcome(lastDrill)
+  if (run === null || drill === null) return undefined
+  return {
+    ...(run === undefined ? {} : { lastRun: run }),
+    ...(drill === undefined ? {} : { lastDrill: drill }),
+  }
+}
+
+/**
+ * Create `root` as a new private folder (0700), or refuse (`backup_extract_refused`). It must not
+ * exist yet: an existing folder, even an empty one, may belong to someone else or hold a link
+ * planted after any check, and plaintext must never land outside the folder.
  */
 async function prepareEmptyFolder(root: string): Promise<void> {
-  let existing: Awaited<ReturnType<typeof stat>> | undefined
   try {
-    existing = await stat(root)
-  } catch {
-    existing = undefined
+    // Parents may be created; the folder itself must be new (non-recursive: EEXIST otherwise).
+    await mkdir(dirname(root), { recursive: true })
+    await mkdir(root, { mode: 0o700 })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    throw new BackupError(
+      'backup_extract_refused',
+      code === 'EEXIST'
+        ? 'The --to folder already exists: give a new folder (it is created, private).'
+        : `The --to folder cannot be created (${code ?? 'error'}); does its parent folder exist?`,
+    )
   }
-  if (existing !== undefined) {
-    if (!existing.isDirectory() || (await readdir(root)).length > 0)
-      throw new BackupError('backup_extract_refused', 'The --to folder exists and is not empty.')
-    return
-  }
-  await mkdir(root, { recursive: true, mode: 0o700 })
 }
 
 /**

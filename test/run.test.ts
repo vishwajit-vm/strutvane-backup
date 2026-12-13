@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import type { DatabaseEngineDriver } from '../src/database/engine.ts'
 import { BackupManager } from '../src/manager.ts'
+import { listArchives } from '../src/storage.ts'
 import { backupApp, leftoverTemps, newKey, optionsOf, withEngines } from './helpers/app.ts'
 
 function filesUnder(dir: string): string[] {
@@ -34,8 +35,8 @@ describe('backup:run', () => {
     const { outcome, lines } = await fx.command('backup:run')
     const data = outcome.data as { id: string; key: string; entries: number }
     expect(data.entries).toBe(3)
-    expect(data.key).toBe(`backups/shop/${data.id}.svbak`)
-    expect(data.id).toMatch(/^2026-12-13-013000-[0-9a-f]{16}$/)
+    expect(data.key).toBe(`backups/shop/testing/${data.id}.svbak`)
+    expect(data.id).toMatch(/^2026-12-13-013000-[0-9a-f]{16}-[0-9a-f]{16}$/)
     expect(lines.join('\n')).toContain(`Backup ${data.id} stored`)
 
     const verified = await fx.manager.verify(data.id)
@@ -94,8 +95,13 @@ describe('backup:run', () => {
     fx.clock.advance(3_600_000)
     const second = await fx.manager.run()
     // A foreign file in the folder is ignored.
-    await fx.disk().put('backups/shop/notes.txt', 'mine')
-    await fx.disk().put('backups/shop/2026-13-45-999999-0123456789abcdef.svbak', 'bad date')
+    await fx.disk().put('backups/shop/testing/notes.txt', 'mine')
+    await fx
+      .disk()
+      .put(
+        'backups/shop/testing/2026-13-45-999999-0123456789abcdef-0123456789abcdef.svbak',
+        'bad date',
+      )
     const { outcome, lines } = await fx.command('backup:list')
     expect((outcome.data as { id: string }[]).map((a) => a.id)).toEqual([
       second.archive.id,
@@ -161,7 +167,7 @@ describe('backup:run', () => {
     await expect(fx.manager.run()).rejects.toMatchObject({ code })
     expect(fx.events.map((e) => e.type)).toEqual(['backup.failed'])
     expect(fx.events[0]?.payload).toMatchObject({ code })
-    expect(await fx.manager.list()).toEqual([])
+    expect(await listArchives(fx.disk(), fx.manager.folder)).toEqual([])
     expect(leftoverTemps(fx.tempBase)).toEqual([])
   })
 

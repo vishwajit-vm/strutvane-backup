@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { mysqlConnection, programs } from '../src/database/mysql.ts'
-import { checkScript, parseChecks, pgEnv } from '../src/database/pgsql.ts'
+import { LOAD_FLAGS, mysqlConnection, programs, roleCheck } from '../src/database/mysql.ts'
+import { checkScript, parseChecks, pgEnv, ROLE_CHECK } from '../src/database/pgsql.ts'
 import { sqliteEngine } from '../src/database/sqlite.ts'
 import { describeTarget, resolveTarget } from '../src/database/target.ts'
 import { BackupManager } from '../src/manager.ts'
@@ -271,6 +271,42 @@ describe('PostgreSQL (stand-in tools)', () => {
     expect(JSON.stringify(calls(record).map((c) => c.args))).not.toContain('drill-pass')
   })
 
+  it('production: a drill needs BACKUP_DRILL_DB_URL with a role that is not a superuser', async () => {
+    const { manager, record } = await serverApp('pgsql')
+    await production(manager).run()
+    await expect(production(manager).drill()).rejects.toMatchObject({
+      code: 'backup_invalid_config',
+      message: expect.stringContaining('BACKUP_DRILL_DB_URL'),
+    })
+    expect(calls(record).some((c) => c.tool === 'createdb')).toBe(false)
+
+    const drillUrl = 'postgres://drill:drill-pass@drill.internal:5432/postgres'
+    const superuser = await serverApp(
+      'pgsql',
+      { psql: 'privileged' },
+      { BACKUP_DRILL_DB_URL: drillUrl },
+    )
+    await production(superuser.manager).run()
+    await expect(production(superuser.manager).drill()).rejects.toMatchObject({
+      code: 'backup_invalid_config',
+      message: expect.stringContaining('superuser'),
+    })
+    expect(calls(superuser.record).some((c) => c.tool === 'createdb')).toBe(false)
+    expect(calls(superuser.record).find((c) => c.tool === 'psql')?.script).toBe(ROLE_CHECK)
+
+    const limited = await serverApp('pgsql', {}, { BACKUP_DRILL_DB_URL: drillUrl })
+    await production(limited.manager).run()
+    expect((await production(limited.manager).drill()).ok).toBe(true)
+    const order = calls(limited.record)
+      .filter((c) => c.tool === 'psql' || c.tool === 'createdb')
+      .map((c) => c.tool)
+    expect(order.slice(0, 2)).toEqual(['psql', 'createdb'])
+    // A remote drill server in production gets verify-full when nothing says otherwise.
+    expect(calls(limited.record).find((c) => c.tool === 'createdb')?.env['PGSSLMODE']).toBe(
+      'verify-full',
+    )
+  })
+
   it('refuses to drill a PostgreSQL archive on an app that uses another engine', async () => {
     const { manager, fx } = await serverApp('pgsql')
     await manager.run()
@@ -354,6 +390,50 @@ describe('MySQL / MariaDB (stand-in tools)', () => {
       .at(-1)
     expect(restore?.args.at(-1)).toBe('shop')
     expect(restore?.stdin).toBeGreaterThan(300_000)
+  })
+
+  it('loads every dump with client commands and LOCAL INFILE off (drill and restore)', async () => {
+    const { manager, record } = await serverApp('mysql')
+    const { archive } = await manager.run()
+    await manager.drill()
+    await manager.restore(archive.id, { force: true, confirmation: `restore ${archive.id}` })
+    const loads = calls(record).filter((c) => c.tool === 'mysql' && (c.stdin ?? 0) > 300_000)
+    expect(loads).toHaveLength(2)
+    for (const load of loads) expect(load.args).toEqual(expect.arrayContaining([...LOAD_FLAGS]))
+    expect(LOAD_FLAGS).toEqual(['--binary-mode', '--local-infile=0'])
+  })
+
+  it('production: a drill needs BACKUP_DRILL_DB_URL, and its user must not reach the app database', async () => {
+    const { manager, record } = await serverApp('mysql')
+    await production(manager).run()
+    await expect(production(manager).drill()).rejects.toMatchObject({
+      code: 'backup_invalid_config',
+      message: expect.stringContaining('BACKUP_DRILL_DB_URL'),
+    })
+    expect(calls(record).some((c) => (c.text ?? '').startsWith('CREATE DATABASE'))).toBe(false)
+
+    const drillUrl = 'mysql://drill:drill-pass@drill.internal:3306/'
+    const privileged = await serverApp(
+      'mysql',
+      { mysql: 'privileged' },
+      { BACKUP_DRILL_DB_URL: drillUrl },
+    )
+    await production(privileged.manager).run()
+    await expect(production(privileged.manager).drill()).rejects.toMatchObject({
+      code: 'backup_invalid_config',
+      message: expect.stringContaining("must not see the app's database"),
+    })
+    const seen = calls(privileged.record).filter((c) => c.tool === 'mysql')
+    expect(seen.map((c) => c.text ?? '').some((t) => t.startsWith('CREATE DATABASE'))).toBe(false)
+    // The app database name reaches the check as a hex literal, never as quoted text.
+    expect(seen[0]?.text).toContain(
+      `CONVERT(0x${Buffer.from('shop').toString('hex')} USING utf8mb4)`,
+    )
+
+    const limited = await serverApp('mysql', {}, { BACKUP_DRILL_DB_URL: drillUrl })
+    await production(limited.manager).run()
+    expect((await production(limited.manager).drill()).ok).toBe(true)
+    expect(roleCheck('')).toContain("SCHEMA_NAME = ''")
   })
 
   it('maps TLS modes to each client', () => {
@@ -573,6 +653,16 @@ const optionsByManager = new WeakMap<
   BackupManager,
   ConstructorParameters<typeof BackupManager>[0]
 >()
+
+/** The same manager, in production (`APP_ENV=production`). */
+function production(manager: BackupManager): BackupManager {
+  const options = optionsOfManager(manager)
+  return new BackupManager({
+    ...options,
+    environment: 'production',
+    env: (name) => (name === 'APP_ENV' ? 'production' : options.env(name)),
+  })
+}
 
 function optionsOfManager(manager: BackupManager): ConstructorParameters<typeof BackupManager>[0] {
   const options = optionsByManager.get(manager)

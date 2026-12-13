@@ -12,7 +12,7 @@ import type { DatabaseEngineDriver } from '../src/database/engine.ts'
 import { backupApp, leftoverTemps, newKey, sqliteRows, withEngines } from './helpers/app.ts'
 
 function archivePath(fx: Awaited<ReturnType<typeof backupApp>>, id: string): string {
-  return join(fx.basePath, 'storage', 'app', 'backups', 'backups', 'shop', `${id}.svbak`)
+  return join(fx.basePath, 'storage', 'app', 'backups', 'backups', 'shop', 'testing', `${id}.svbak`)
 }
 
 describe('backup:drill', () => {
@@ -338,12 +338,19 @@ describe('backup:extract', () => {
     })
   })
 
-  it('extracts into an existing empty folder', async () => {
+  it('refuses an existing empty folder: plaintext only goes into a folder it created (0700)', async () => {
     const fx = await backupApp()
     const { archive } = await fx.manager.run()
     const empty = join(fx.basePath, 'empty')
     mkdirSync(empty)
-    await fx.manager.extract(archive.id, empty)
-    expect(existsSync(join(empty, 'database', 'database.sqlite'))).toBe(true)
+    await expect(fx.manager.extract(archive.id, empty)).rejects.toMatchObject({
+      code: 'backup_extract_refused',
+      message: expect.stringContaining('already exists'),
+    })
+    expect(readdirSync(empty)).toEqual([])
+    const fresh = join(fx.basePath, 'fresh')
+    await fx.manager.extract(archive.id, fresh)
+    expect(existsSync(join(fresh, 'database', 'database.sqlite'))).toBe(true)
+    if (process.platform !== 'win32') expect(statSync(fresh).mode & 0o777).toBe(0o700)
   })
 })

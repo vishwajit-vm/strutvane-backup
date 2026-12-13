@@ -9,6 +9,12 @@
  * - **Drill:** `CREATE DATABASE strutvane_drill_<hex>`, the dump through `mysql`, tables and exact
  *   row counts (identifiers read back from the server's catalog and backtick-quoted), then
  *   `DROP DATABASE`, whatever happened.
+ * - **Client hardening** for every load of a dump (drill and restore): `--binary-mode` (in batch
+ *   mode the client then runs no client commands such as `\!` or `\T`, only `delimiter`) and
+ *   `--local-infile=0` (`LOAD DATA LOCAL` can't read the app host's files).
+ * - **Drill role (production):** the drill user must not see the app's database and must not have
+ *   `SUPER`, `FILE` or `CREATE USER`, because a dump is SQL and MySQL lets one connection write to
+ *   any database it has rights on.
  * - **Restore:** the dump through `mysql` into the app's database. Not transactional (DDL commits
  *   on MySQL): the README says to restore into an empty database when in doubt.
  *
@@ -82,6 +88,27 @@ export function mysqlConnection(
     if (target.sslCaPath !== undefined) args.push(`--ssl-ca=${target.sslCaPath}`)
   }
   return { args, env: target.password === undefined ? {} : { MYSQL_PWD: target.password } }
+}
+
+/** Flags for every client that loads a dump (see the module docs). */
+export const LOAD_FLAGS: readonly string[] = ['--binary-mode', '--local-infile=0']
+
+/**
+ * The drill user's reach: `<sees the app database>\t<global SUPER/FILE/CREATE USER grants>`. The
+ * app database name goes in as a hex literal, so no quoting is involved.
+ *
+ * @example
+ * roleCheck('shop')
+ */
+export function roleCheck(appDatabase: string): string {
+  const hex = Buffer.from(appDatabase, 'utf8').toString('hex')
+  return `/* strutvane-backup: drill role check */
+SELECT
+  (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ${hex === '' ? "''" : `CONVERT(0x${hex} USING utf8mb4)`}),
+  (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES
+     WHERE PRIVILEGE_TYPE IN ('SUPER', 'FILE', 'CREATE USER')
+       AND GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), ''''));
+`
 }
 
 function quote(name: string): string {
@@ -166,11 +193,27 @@ export const mysqlEngine: DatabaseEngineDriver = {
         ],
         stdin: text(statement),
       })
+    if (context.checkDrillRole === true) {
+      const [sees = '', grants = ''] = (await sql(roleCheck(context.target.database ?? '')))
+        .trim()
+        .split('\t')
+      if (sees.trim() !== '0' || grants.trim() !== '0')
+        throw new BackupError(
+          'backup_invalid_config',
+          "In production the drill user must not see the app's database or hold SUPER, FILE or CREATE USER: the archive's SQL runs as that user. Set BACKUP_DRILL_DB_URL to a user with rights on `strutvane\\_drill\\_%`.* only (README: Drills).",
+        )
+    }
     await sql(`CREATE DATABASE ${quote(name)} CHARACTER SET utf8mb4;`)
     try {
       const restore = startTool({
         ...common,
-        argv: [...client, ...connection.args, '--default-character-set=utf8mb4', name],
+        argv: [
+          ...client,
+          ...connection.args,
+          ...LOAD_FLAGS,
+          '--default-character-set=utf8mb4',
+          name,
+        ],
         stdin: body,
       })
       for await (const _ of restore.stdout) {
@@ -226,6 +269,7 @@ export const mysqlEngine: DatabaseEngineDriver = {
       argv: [
         ...client,
         ...connection.args,
+        ...LOAD_FLAGS,
         '--default-character-set=utf8mb4',
         context.target.database ?? '',
       ],
