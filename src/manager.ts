@@ -88,7 +88,7 @@ export interface BackupManagerOptions {
  */
 export interface OperationOptions {
   /** Ctrl+C (the CLI's signal); the configured timeout applies as well. */
-  readonly signal?: AbortSignal
+  readonly signal?: AbortSignal | undefined
 }
 
 /**
@@ -295,12 +295,12 @@ export class BackupManager {
     const parts = parseDatabaseUrl(url, 'BACKUP_DRILL_DB_URL')
     return {
       engine: target.engine,
-      host: parts.host,
-      ...(parts.port === undefined ? {} : { port: parts.port }),
-      ...(parts.database === '' ? {} : { database: parts.database }),
-      ...(parts.username === undefined ? {} : { username: parts.username }),
-      ...(parts.password === undefined ? {} : { password: parts.password }),
-      ...(parts.sslMode === undefined ? {} : { sslMode: parts.sslMode }),
+      host: parts.host || undefined,
+      port: parts.port,
+      database: parts.database || undefined,
+      username: parts.username,
+      password: parts.password,
+      sslMode: parts.sslMode,
     }
   }
 
@@ -312,8 +312,8 @@ export class BackupManager {
       signal,
       tempDir,
       tenancy: this.#options.tenancy,
-      ...(drill === undefined ? {} : { drillTarget: drill }),
-      ...(this.#options.parentEnv === undefined ? {} : { parentEnv: this.#options.parentEnv }),
+      drillTarget: drill,
+      parentEnv: this.#options.parentEnv ?? process.env,
     }
   }
 
@@ -337,7 +337,7 @@ export class BackupManager {
    * const { archive } = await manager.run({ only: 'database' })
    */
   async run(
-    options: OperationOptions & { readonly only?: 'database' | 'storage' } = {},
+    options: OperationOptions & { readonly only?: 'database' | 'storage' | undefined } = {},
   ): Promise<RunResult> {
     const settings = this.#options.settings
     const started = this.#options.now()
@@ -451,7 +451,7 @@ export class BackupManager {
       logger.error('backup: run failed', { id, code: failure.code, durationMs })
       await this.#writeStatus({
         lastRun: { at: new Date(started).toISOString(), ok: false, code: failure.code },
-      }).catch(() => undefined)
+      })
       await this.#emit(BACKUP_EVENTS.failed, {
         id,
         code: failure.code,
@@ -649,7 +649,7 @@ export class BackupManager {
           ...(archive === undefined ? {} : { id: archive.id }),
           code: failure.code,
         },
-      }).catch(() => undefined)
+      })
       await this.#emit(BACKUP_EVENTS.drillFailed, {
         ...(archive === undefined ? {} : { id: archive.id }),
         code: failure.code,
@@ -700,7 +700,7 @@ export class BackupManager {
     options: OperationOptions & {
       readonly force: boolean
       readonly confirmation: string | undefined
-      readonly only?: 'database' | 'storage'
+      readonly only?: 'database' | 'storage' | undefined
     },
   ): Promise<{
     readonly archive: ArchiveInfo
@@ -731,10 +731,12 @@ export class BackupManager {
         files: withFiles,
       })
       let files = 0
+      let open: Channel | undefined
       const storage = this.#options.storage
       const fileSink = (disk: string, key: string): EntrySink => {
         const entry = manifest.entries.find((e) => e.disk === disk && e.key === key)
         const channel = new Channel()
+        open = channel
         const put = storage()
           .disk(disk)
           .put(
@@ -750,6 +752,7 @@ export class BackupManager {
           write: (bytes) => channel.write(bytes),
           async end() {
             channel.end()
+            open = undefined
             try {
               await put
             } catch (error) {
@@ -782,7 +785,14 @@ export class BackupManager {
         ).detail
       }
       if (withFiles && manifest.entries.some((entry) => entry.kind === 'file'))
-        await this.#read(archive, keyring, signal, onFile)
+        try {
+          await this.#read(archive, keyring, signal, onFile)
+        } catch (error) {
+          // A failure in the middle of a file: end its upload with the error, so the disk
+          // discards the partial file instead of waiting for bytes that never come.
+          open?.fail(error)
+          throw error
+        }
       this.#options.logger.warn('backup: restore finished', { id, files })
       await this.#emit(BACKUP_EVENTS.restored, { id, database: withDatabase, files })
       return { archive, database: withDatabase ? detail : null, files }
@@ -860,12 +870,22 @@ export class BackupManager {
     }
   }
 
+  /**
+   * Record an outcome in `status.json`. Best effort: a status file that can't be written is
+   * logged, never allowed to turn a good backup into a failed one.
+   */
   async #writeStatus(change: BackupStatus): Promise<void> {
-    const next = { ...(await this.status()), ...change }
-    await this.#disk().put(`${this.#folder}/${STATUS_FILE}`, JSON.stringify(next), {
-      visibility: 'private',
-      contentType: 'application/json',
-    })
+    try {
+      const next = { ...(await this.status()), ...change }
+      await this.#disk().put(`${this.#folder}/${STATUS_FILE}`, JSON.stringify(next), {
+        visibility: 'private',
+        contentType: 'application/json',
+      })
+    } catch (error) {
+      this.#options.logger.warn('backup: could not write status.json', {
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+    }
   }
 
   /**

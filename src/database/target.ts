@@ -28,16 +28,16 @@ import type { DatabaseEngine } from '../manifest.ts'
 export interface DatabaseTarget {
   readonly engine: DatabaseEngine
   /** SQLite: the absolute file path. */
-  readonly filename?: string
-  readonly host?: string
-  readonly port?: number
-  readonly database?: string
-  readonly username?: string
-  readonly password?: string
-  readonly socket?: string
-  readonly sslMode?: string
+  readonly filename?: string | undefined
+  readonly host?: string | undefined
+  readonly port?: number | undefined
+  readonly database?: string | undefined
+  readonly username?: string | undefined
+  readonly password?: string | undefined
+  readonly socket?: string | undefined
+  readonly sslMode?: string | undefined
   /** Path to the CA certificate (`DB_SSL_CA`), for `PGSSLROOTCERT` / `--ssl-ca`. */
-  readonly sslCaPath?: string
+  readonly sslCaPath?: string | undefined
 }
 
 /** What {@link resolveTarget} reads from the app. */
@@ -170,51 +170,47 @@ export function resolveTarget(source: TargetSource): DatabaseTarget {
     return { engine, filename }
   }
   const sslCa = env['DB_SSL_CA']
-  let target: DatabaseTarget = {
+  const target: DatabaseTarget = {
     engine,
     host: settings.host,
     port: settings.port,
     database: settings.database,
     username: settings.username,
-    ...(settings.socket === undefined ? {} : { socket: settings.socket }),
-    ...(settings.sslMode === undefined ? {} : { sslMode: settings.sslMode }),
-    ...(sslCa === undefined || sslCa === ''
-      ? {}
-      : { sslCaPath: isAbsolute(sslCa) ? sslCa : resolve(source.basePath, sslCa) }),
+    password: settings.password,
+    socket: settings.socket,
+    sslMode: settings.sslMode,
+    sslCaPath:
+      sslCa === undefined || sslCa === ''
+        ? undefined
+        : isAbsolute(sslCa)
+          ? sslCa
+          : resolve(source.basePath, sslCa),
   }
-  const withUrl = (url: string, variable: string): DatabaseTarget => {
+  // A URL's parts win over the discrete settings; what it leaves out keeps the base value.
+  const withUrl = (base: DatabaseTarget, url: string, variable: string): DatabaseTarget => {
     const parts = parseDatabaseUrl(url, variable)
     return {
-      ...target,
-      ...(parts.host === '' ? {} : { host: parts.host }),
-      ...(parts.port === undefined ? {} : { port: parts.port }),
-      ...(parts.database === '' ? {} : { database: parts.database }),
-      ...(parts.username === undefined ? {} : { username: parts.username }),
-      ...(parts.password === undefined ? {} : { password: parts.password }),
-      ...(parts.sslMode === undefined ? {} : { sslMode: parts.sslMode }),
+      ...base,
+      host: parts.host || base.host,
+      port: parts.port ?? base.port,
+      database: parts.database || base.database,
+      username: parts.username ?? base.username,
+      password: parts.password ?? base.password,
+      sslMode: parts.sslMode ?? base.sslMode,
     }
   }
-  if (settings.url !== undefined) target = withUrl(settings.url, 'DB_URL')
-  else if (settings.password !== undefined) target = { ...target, password: settings.password }
+  const runtime = settings.url === undefined ? target : withUrl(target, settings.url, 'DB_URL')
   const backupUrl = source.env('BACKUP_DB_URL')?.trim()
   const backupUser = source.env('BACKUP_DB_USERNAME')?.trim()
   const migration = settings.migration
-  if (backupUrl !== undefined && backupUrl !== '') return withUrl(backupUrl, 'BACKUP_DB_URL')
-  if (backupUser !== undefined && backupUser !== '') {
-    const { password: _ignored, ...rest } = target
-    const password = source.env('BACKUP_DB_PASSWORD')
-    return { ...rest, username: backupUser, ...(password === undefined ? {} : { password }) }
-  }
-  if (migration?.url !== undefined) return withUrl(migration.url, 'DB_MIGRATION_URL')
-  if (migration?.username !== undefined) {
-    const { password: _ignored, ...rest } = target
-    return {
-      ...rest,
-      username: migration.username,
-      ...(migration.password === undefined ? {} : { password: migration.password }),
-    }
-  }
-  return target
+  if (backupUrl) return withUrl(runtime, backupUrl, 'BACKUP_DB_URL')
+  // A different user never inherits the runtime user's password.
+  if (backupUser)
+    return { ...runtime, username: backupUser, password: source.env('BACKUP_DB_PASSWORD') }
+  if (migration?.url !== undefined) return withUrl(runtime, migration.url, 'DB_MIGRATION_URL')
+  if (migration?.username !== undefined)
+    return { ...runtime, username: migration.username, password: migration.password }
+  return runtime
 }
 
 /**

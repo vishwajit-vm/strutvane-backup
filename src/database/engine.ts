@@ -24,9 +24,9 @@ export interface EngineContext {
   readonly tempDir: string
   readonly tenancy: { readonly enabled: boolean; readonly column: string }
   /** Where a drill restores to, when not the app's own server (`BACKUP_DRILL_DB_URL`). */
-  readonly drillTarget?: DatabaseTarget
-  /** The parent environment tools are cut from (tests). */
-  readonly parentEnv?: Readonly<Record<string, string | undefined>>
+  readonly drillTarget?: DatabaseTarget | undefined
+  /** The parent environment tools are cut from (`process.env`; tests pass their own). */
+  readonly parentEnv: Readonly<Record<string, string | undefined>>
 }
 
 /**

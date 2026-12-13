@@ -92,10 +92,10 @@ export interface ManifestEntry {
   readonly size: number
   /** Lowercase hex SHA-256 of the entry's bytes. */
   readonly sha256: string
-  readonly disk?: string
-  readonly key?: string
-  readonly contentType?: string
-  readonly visibility?: 'private' | 'public'
+  readonly disk?: string | undefined
+  readonly key?: string | undefined
+  readonly contentType?: string | undefined
+  readonly visibility?: 'private' | 'public' | undefined
 }
 
 /**

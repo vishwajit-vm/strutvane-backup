@@ -67,12 +67,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       async run(ctx) {
         const only = onlyFlag(ctx.flags.only)
         const signal = signalOf(ctx)
-        const result = await run(() =>
-          manager().run({
-            ...(only === undefined ? {} : { only }),
-            ...(signal === undefined ? {} : { signal }),
-          }),
-        )
+        const result = await run(() => manager().run({ only, signal }))
         ctx.out.success(
           `Backup ${result.archive.id} stored (${bytes(result.archive.size)}, ${result.manifest.entries.length} entr${result.manifest.entries.length === 1 ? 'y' : 'ies'}).`,
         )
@@ -125,7 +120,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       async run(ctx) {
         const signal = signalOf(ctx)
         const { archive, manifest, keyId } = await run(() =>
-          manager().verify(ctx.args.id, signal === undefined ? {} : { signal }),
+          manager().verify(ctx.args.id, { signal }),
         )
         ctx.out.success(
           `Backup ${archive.id} is intact: ${manifest.entries.length} entr${manifest.entries.length === 1 ? 'y' : 'ies'}, key ${keyId}.`,
@@ -168,9 +163,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       examples: ['node strut backup:drill'],
       async run(ctx) {
         const signal = signalOf(ctx)
-        const result = await run(() =>
-          manager().drill(ctx.args.id, signal === undefined ? {} : { signal }),
-        )
+        const result = await run(() => manager().drill(ctx.args.id, { signal }))
         ctx.out.table(
           ['Check', 'Result', 'Detail'],
           result.checks.map((c) => [c.name, c.ok ? 'ok' : 'FAILED', c.detail]),
@@ -214,8 +207,8 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
           manager().restore(id, {
             force,
             confirmation,
-            ...(only === undefined ? {} : { only }),
-            ...(signal === undefined ? {} : { signal }),
+            only,
+            signal,
           }),
         )
         ctx.out.success(
@@ -239,9 +232,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
         if (to === undefined || to === '')
           throw new BackupError('backup_extract_refused', 'Pass --to=<folder>.')
         const signal = signalOf(ctx)
-        const result = await run(() =>
-          manager().extract(ctx.args.id, to, signal === undefined ? {} : { signal }),
-        )
+        const result = await run(() => manager().extract(ctx.args.id, to, { signal }))
         ctx.out.success(
           `Extracted ${result.entries} entr${result.entries === 1 ? 'y' : 'ies'} into ${result.folder}.`,
         )

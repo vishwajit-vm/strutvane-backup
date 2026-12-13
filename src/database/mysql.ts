@@ -42,7 +42,7 @@ export function programs(context: Pick<EngineContext, 'tools' | 'parentEnv' | 't
   const pick = (names: readonly string[]): readonly string[] => {
     for (const name of names)
       if (context.tools[name] !== undefined) return toolArgv(context.tools, name)
-    const env = context.parentEnv ?? process.env
+    const env = context.parentEnv
     const found = names.find((name) => findProgram(name, env) !== undefined)
     return [found ?? names[0] ?? 'mysql']
   }
@@ -98,7 +98,7 @@ export const mysqlEngine: DatabaseEngineDriver = {
     const { dump } = programs(context)
     const base = {
       signal: context.signal,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     }
     const tool =
       (await runToolText({ ...base, argv: [...dump, '--version'], env: {}, secrets: [] }))
@@ -151,7 +151,7 @@ export const mysqlEngine: DatabaseEngineDriver = {
         (p): p is string => p !== undefined,
       ),
       signal: context.signal,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     }
     const sql = (statement: string, database?: string): Promise<string> =>
       runToolText({
@@ -233,7 +233,7 @@ export const mysqlEngine: DatabaseEngineDriver = {
       secrets: context.target.password === undefined ? [] : [context.target.password],
       signal: context.signal,
       stdin: body,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     })
     for await (const _ of running.stdout) {
       // Drained.

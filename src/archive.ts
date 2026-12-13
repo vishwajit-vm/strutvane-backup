@@ -51,10 +51,10 @@ export interface ArchiveEntry {
   readonly path: string
   readonly kind: 'database' | 'file'
   readonly body: AsyncIterable<Uint8Array>
-  readonly disk?: string
-  readonly key?: string
-  readonly contentType?: string
-  readonly visibility?: 'private' | 'public'
+  readonly disk?: string | undefined
+  readonly key?: string | undefined
+  readonly contentType?: string | undefined
+  readonly visibility?: 'private' | 'public' | undefined
 }
 
 function u16(n: number): Buffer {
@@ -110,10 +110,10 @@ export async function* frameEntries(
       kind: entry.kind,
       size,
       sha256: hash.digest('hex'),
-      ...(entry.disk === undefined ? {} : { disk: entry.disk }),
-      ...(entry.key === undefined ? {} : { key: entry.key }),
-      ...(entry.contentType === undefined ? {} : { contentType: entry.contentType }),
-      ...(entry.visibility === undefined ? {} : { visibility: entry.visibility }),
+      disk: entry.disk,
+      key: entry.key,
+      contentType: entry.contentType,
+      visibility: entry.visibility,
     })
   }
   const manifest = Buffer.from(JSON.stringify(finish(written)), 'utf8')

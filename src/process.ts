@@ -137,10 +137,17 @@ export interface RunningTool {
   kill(): void
 }
 
-function killTree(child: ChildProcess): void {
+/**
+ * Kill a child and everything it started (see the module docs). Each branch falls back to a plain
+ * kill of the child when the platform's tree kill is unavailable.
+ *
+ * @example
+ * killTree(child)
+ */
+export function killTree(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
   const pid = child.pid
   if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     const taskkill = join(process.env['SYSTEMROOT'] ?? 'C:\\Windows', 'System32', 'taskkill.exe')
     const killer = spawn(
       existsSync(taskkill) ? taskkill : 'taskkill',
@@ -151,6 +158,9 @@ function killTree(child: ChildProcess): void {
       },
     )
     killer.on('error', () => child.kill('SIGKILL'))
+    killer.on('exit', (code) => {
+      if (code !== 0) child.kill('SIGKILL')
+    })
     return
   }
   const signalGroup = (signal: NodeJS.Signals): void => {

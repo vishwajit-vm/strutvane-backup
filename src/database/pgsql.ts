@@ -63,7 +63,7 @@ async function version(context: EngineContext, tool: string): Promise<string> {
     env: {},
     secrets: [],
     signal: context.signal,
-    ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+    parentEnv: context.parentEnv,
   })
   return text.trim().split('\n')[0]?.slice(0, 120) ?? tool
 }
@@ -151,7 +151,7 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       env: pgEnv(target),
       secrets: secretsOf(target),
       signal: context.signal,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     })
     return { body: running.stdout, tool, tables: () => null, done: () => running.wait() }
   },
@@ -169,7 +169,7 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       env: pgEnv(server),
       secrets: secretsOf(server, context.target),
       signal: context.signal,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     }
     await runToolText({
       ...common,
@@ -250,7 +250,7 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       secrets: secretsOf(target),
       signal: context.signal,
       stdin: body,
-      ...(context.parentEnv === undefined ? {} : { parentEnv: context.parentEnv }),
+      parentEnv: context.parentEnv,
     })
     for await (const _ of running.stdout) {
       // Drained: pg_restore writes to the database, not stdout.

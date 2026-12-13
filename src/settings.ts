@@ -139,6 +139,7 @@ function boolean(value: unknown, setting: string, fallback: boolean): boolean {
 export function slug(name: string): string {
   const out = name
     .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')

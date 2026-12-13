@@ -61,6 +61,7 @@ export class BackupServiceProvider extends ServiceProvider {
     }))
       app.addCommand(command)
     const { run, clean, drill } = settings.schedule
+    if (run === false && clean === false && drill === false) return
     app.addSchedule((schedule) => {
       if (run !== false) schedule.command('backup:run').cron(run).onOneServer().withoutOverlapping()
       if (clean !== false)

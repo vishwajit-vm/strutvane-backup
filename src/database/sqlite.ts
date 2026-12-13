@@ -147,7 +147,7 @@ export const sqliteEngine: DatabaseEngineDriver = {
       const counts = tableCounts(db)
       const expected = manifest.database?.tables ?? {}
       const names = new Set([...Object.keys(expected), ...Object.keys(counts)])
-      const wrong = [...names].filter((name) => counts[name] !== expected[name])
+      const wrong = [...names].sort().filter((name) => counts[name] !== expected[name])
       checks.push({
         name: 'row counts',
         ok: wrong.length === 0,
