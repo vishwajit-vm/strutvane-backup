@@ -145,13 +145,24 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       examples: ['node strut backup:clean', 'node strut backup:clean --dry-run'],
       async run(ctx) {
         const dryRun = ctx.globals.dryRun
-        const { deleted, kept } = await run(() => manager().clean({ dryRun }))
+        const { deleted, kept, ignored } = await run(() => manager().clean({ dryRun }))
         if (deleted.length === 0) ctx.out.info('Nothing to delete.')
         else
           for (const archive of deleted)
             ctx.out.line(`${dryRun ? 'Would delete' : 'Deleted'} ${archive.id}`)
+        for (const archive of ignored)
+          ctx.out.warn(
+            `Ignored ${archive.id}: not a readable archive of this app (left in place; check who wrote it).`,
+          )
         ctx.out.success(`${kept.length} backup(s) kept.`)
-        return { data: { deleted: deleted.map((a) => a.id), kept: kept.length, dryRun } }
+        return {
+          data: {
+            deleted: deleted.map((a) => a.id),
+            kept: kept.length,
+            ignored: ignored.map((a) => a.id),
+            dryRun,
+          },
+        }
       },
     }),
     defineCommand({

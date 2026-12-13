@@ -103,7 +103,8 @@ ORDER BY 1;
  *
  * - roles it is, or is a member of (and so can `SET ROLE` to inside the dump's transaction) that
  *   are superusers, have `CREATEROLE`, or are the server-file and server-program roles (`COPY …
- *   TO PROGRAM` runs a program on the database host);
+ *   TO PROGRAM` runs a program on the database host), `pg_signal_backend` (could end the app's
+ *   connections) or `pg_create_subscription` (outbound connections);
  * - databases other than drill databases owned by it or a role it belongs to (an owner can
  *   `ALTER DATABASE` the app's database from inside a drill).
  */
@@ -112,7 +113,8 @@ SELECT
   (SELECT count(*) FROM pg_roles r
      WHERE pg_has_role(current_user, r.oid, 'MEMBER')
        AND (r.rolsuper OR r.rolcreaterole
-            OR r.rolname IN ('pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files')))::text
+            OR r.rolname IN ('pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files',
+                             'pg_signal_backend', 'pg_create_subscription')))::text
   || '|' ||
   (SELECT count(*) FROM pg_database d
      WHERE pg_has_role(current_user, d.datdba, 'MEMBER')
@@ -211,7 +213,7 @@ export const pgsqlEngine: DatabaseEngineDriver = {
       if (privileged !== '0' || owned !== '0')
         throw new BackupError(
           'backup_invalid_config',
-          "In production the drill role must not be (or belong to) a superuser, a CREATEROLE role or pg_execute_server_program/pg_read_server_files/pg_write_server_files, and must own no database: the archive's SQL runs as that role. Set BACKUP_DRILL_DB_URL to a role with only CREATEDB and BYPASSRLS (README: Drills).",
+          "In production the drill role must not be (or belong to) a superuser, a CREATEROLE role or pg_execute_server_program/pg_read_server_files/pg_write_server_files/pg_signal_backend/pg_create_subscription, and must own no database: the archive's SQL runs as that role. Set BACKUP_DRILL_DB_URL to a role with only CREATEDB and BYPASSRLS (README: Drills).",
         )
     }
     await runToolText({

@@ -637,32 +637,68 @@ export class BackupManager {
   /**
    * Delete the archives retention no longer keeps (never the newest).
    *
+   * Every archive retention would keep must first authenticate its start under its own name
+   * (see `#authenticateStart`). One that fails (a planted file, a renamed copy of a real
+   * archive) is ignored: it takes no retention slot, is never deleted, and is reported in
+   * `ignored` and the log, so it can neither push real archives out nor stall retention. A
+   * storage error while checking deletes nothing.
+   *
    * @example
    * const { deleted } = await manager.clean({ dryRun: true })
    */
-  async clean(
-    options: { readonly dryRun?: boolean } = {},
-  ): Promise<{ readonly deleted: readonly ArchiveInfo[]; readonly kept: readonly ArchiveInfo[] }> {
+  async clean(options: { readonly dryRun?: boolean } = {}): Promise<{
+    readonly deleted: readonly ArchiveInfo[]
+    readonly kept: readonly ArchiveInfo[]
+    readonly ignored: readonly ArchiveInfo[]
+  }> {
     const keyring = this.#keyring()
     const disk = this.#disk()
     const { own } = await this.#archives(keyring)
-    const { keep, remove } = selectForDeletion(own, this.#options.settings.retention)
-    if (options.dryRun === true) return { deleted: remove, kept: keep }
-    // Deleting is only safe when what is kept is real: every kept archive must authenticate its
-    // start under its own name. Planted files or renamed copies of real archives would otherwise
-    // take the retention slots of the real archives, which would then be deleted.
-    if (remove.length > 0)
-      for (const archive of keep)
+    const retention = this.#options.settings.retention
+    const first = selectForDeletion(own, retention)
+    const authentic = new Set<string>()
+    const ignored: ArchiveInfo[] = []
+    let selection = first
+    // Each round drops the kept archives that fail and selects again from the rest, so every
+    // archive is checked at most once and the loop ends (the candidate list only shrinks).
+    while (selection.remove.length > 0) {
+      const failed: ArchiveInfo[] = []
+      for (const archive of selection.keep) {
+        if (authentic.has(archive.key)) continue
         try {
           await this.#authenticateStart(disk, archive, keyring)
+          authentic.add(archive.key)
         } catch (error) {
           const failure = asBackupError(error, 'backup_archive_invalid')
-          throw new BackupError(
-            'backup_archive_invalid',
-            `Nothing was deleted: the archive ${archive.id}, which retention would keep, is not a readable archive of this app (${failure.code}).`,
-            { cause: error },
-          )
+          if (failure.code === 'backup_storage_failed')
+            throw new BackupError(
+              'backup_storage_failed',
+              `Nothing was deleted: the archive ${archive.id} could not be read to check it.`,
+              { cause: error },
+            )
+          failed.push(archive)
         }
+      }
+      if (failed.length === 0) break
+      ignored.push(...failed)
+      const skip = new Set(ignored.map((archive) => archive.key))
+      selection = selectForDeletion(
+        own.filter((archive) => !skip.has(archive.key)),
+        retention,
+      )
+    }
+    if (ignored.length > 0)
+      this.#options.logger.warn(
+        'backup: ignored archives that are not readable archives of this app',
+        {
+          ids: ignored.map((archive) => archive.id),
+        },
+      )
+    // Belt and braces: only what the first selection also gave up is ever deleted.
+    const givenUp = new Set(first.remove.map((archive) => archive.key))
+    const keep = selection.keep
+    const remove = selection.remove.filter((archive) => givenUp.has(archive.key))
+    if (options.dryRun === true) return { deleted: remove, kept: keep, ignored }
     const deleted: ArchiveInfo[] = []
     for (const archive of remove) {
       try {
@@ -681,7 +717,7 @@ export class BackupManager {
       deleted: deleted.map((a) => a.id),
       kept: keep.length,
     })
-    return { deleted, kept: keep }
+    return { deleted, kept: keep, ignored }
   }
 
   /**

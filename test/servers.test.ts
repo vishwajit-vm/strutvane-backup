@@ -200,8 +200,10 @@ describe.skipIf(!DOCKER)(`PostgreSQL 18 in Docker (${DOCKER ? 'running' : REASON
         GRANT pg_execute_server_program TO drill_program;
         CREATE ROLE drill_owner LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS;
         CREATE DATABASE other_app OWNER drill_owner;
+        CREATE ROLE drill_signal LOGIN PASSWORD '${backupPassword}' CREATEDB BYPASSRLS;
+        GRANT pg_signal_backend TO drill_signal;
       `)
-    for (const user of ['drill_member', 'drill_program', 'drill_owner'])
+    for (const user of ['drill_member', 'drill_program', 'drill_owner', 'drill_signal'])
       await expect(
         inProduction(options, {
           BACKUP_DRILL_DB_URL: drillUrl(user, backupPassword),
@@ -364,8 +366,11 @@ for (const flavour of [
            GRANT drill_extra TO 'drill_role'@'%';
            CREATE USER 'drill_definer'@'%' IDENTIFIED BY '${password}';
            GRANT ALL ON \`strutvane\\_drill\\_%\`.* TO 'drill_definer'@'%';
-           GRANT ${definer} ON *.* TO 'drill_definer'@'%';`)
-      for (const user of ['drill_role', 'drill_definer'])
+           GRANT ${definer} ON *.* TO 'drill_definer'@'%';
+           CREATE USER 'drill_shutdown'@'%' IDENTIFIED BY '${password}';
+           GRANT ALL ON \`strutvane\\_drill\\_%\`.* TO 'drill_shutdown'@'%';
+           GRANT SHUTDOWN, RELOAD ON *.* TO 'drill_shutdown'@'%';`)
+      for (const user of ['drill_role', 'drill_definer', 'drill_shutdown'])
         await expect(
           inProduction(optionsOf(fx), { BACKUP_DRILL_DB_URL: drillUrl(user) }).drill(
             prodRun.archive.id,

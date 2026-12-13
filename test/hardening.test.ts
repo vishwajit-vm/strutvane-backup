@@ -237,22 +237,29 @@ describe('planted and future-dated names', () => {
     expect(health.problems).toContain('the newest backup is older than 26 hours')
   })
 
-  it('deletes nothing when the newest archive it would keep is not a real archive of this key', async () => {
+  it('ignores a planted newest archive instead of keeping it or stalling retention', async () => {
     const fx = await backupApp({ settings: { retention: { daily: 1, weekly: 0, monthly: 0 } } })
+    const ids: string[] = []
     for (let day = 0; day < 2; day += 1) {
       fx.clock.set(Date.UTC(2026, 11, 10 + day, 1, 30))
-      await fx.manager.run()
+      ids.push((await fx.manager.run()).archive.id)
     }
-    const keyId = keyIdOf((await fx.manager.list())[0]?.id ?? '')
+    const keyId = keyIdOf(ids[0] ?? '')
     const junk = `2026-12-12-013000-${keyId}-${'f'.repeat(16)}`
     await fx.disk().put(`${fx.manager.folder}/${junk}.svbak`, 'SVBACKUP but junk')
     fx.clock.set(Date.UTC(2026, 11, 12, 2, 0))
-    await expect(fx.manager.clean()).rejects.toMatchObject({
-      code: 'backup_archive_invalid',
-      message: expect.stringContaining('Nothing was deleted'),
-    })
-    expect(await fx.manager.list()).toHaveLength(3)
-    // A real archive made with another key, renamed to look like ours, is refused too.
+    // Retention runs over the real archives only: the newest real one is kept, the junk is
+    // neither kept (it takes no slot) nor deleted.
+    const preview = await fx.manager.clean({ dryRun: true })
+    expect(preview.ignored.map((a) => a.id)).toEqual([junk])
+    expect(preview.deleted.map((a) => a.id)).toEqual([ids[0]])
+    const first = await fx.manager.clean()
+    expect(first.ignored.map((a) => a.id)).toEqual([junk])
+    expect(first.kept.map((a) => a.id)).toEqual([ids[1]])
+    expect(first.deleted.map((a) => a.id)).toEqual([ids[0]])
+    expect((await fx.manager.list()).map((a) => a.id)).toEqual([junk, ids[1]])
+    // A real archive made with another key, renamed to look like ours, is ignored too, and the
+    // last real archive stays.
     const options = optionsOf(fx)
     const otherKey = newKey()
     const other = new BackupManager({
@@ -263,13 +270,33 @@ describe('planted and future-dated names', () => {
     await fx
       .disk()
       .put(`${fx.manager.folder}/${junk}.svbak`, await bytesOf(fx.disk(), foreign.archive.key))
-    await expect(fx.manager.clean()).rejects.toMatchObject({
-      message: expect.stringMatching(
-        /^Nothing was deleted: the archive .* is not a readable archive/,
-      ),
-    })
-    expect(await fx.manager.list()).toHaveLength(3)
+    const second = await fx.manager.clean()
+    expect(second.ignored.map((a) => a.id)).toEqual([junk])
+    expect(second.deleted).toEqual([])
+    expect((await fx.manager.list()).map((a) => a.id)).toEqual([junk, ids[1]])
   })
+
+  it('deletes nothing when an archive it would keep cannot be read', async () => {
+    const fx = await backupApp({ settings: { retention: { daily: 1, weekly: 0, monthly: 0 } } })
+    for (let day = 0; day < 2; day += 1) {
+      fx.clock.set(Date.UTC(2026, 11, 10 + day, 1, 30))
+      await fx.manager.run()
+    }
+    const newest = (await fx.manager.list())[0]
+    const backups = wrap(fx.disk(), {
+      get: async (key: string) => {
+        if (key === newest?.key) throw new Error('503 slow down')
+        return fx.disk().get(key)
+      },
+    })
+    const manager = managerWithDisks(fx, (name) => (name === 'backups' ? backups : fx.disk(name)))
+    await expect(manager.clean()).rejects.toMatchObject({
+      code: 'backup_storage_failed',
+      message: expect.stringContaining('Nothing was deleted'),
+    })
+    expect(await fx.manager.list()).toHaveLength(2)
+  })
+
   it('never deletes a real archive because of renamed copies of real archives', async () => {
     // Write access to the bucket, no key: copy real archives under later names in the same
     // folder (with our key id), hoping retention keeps the copies and deletes the originals.
@@ -290,12 +317,14 @@ describe('planted and future-dated names', () => {
           bytes,
         )
     fx.clock.set(Date.UTC(2026, 11, 12, 23, 0))
-    await expect(fx.manager.clean()).rejects.toMatchObject({
-      code: 'backup_archive_invalid',
-      message: expect.stringContaining('Nothing was deleted'),
-    })
+    // Exactly what retention deletes without the copies: the two newest real archives stay.
+    const result = await fx.manager.clean()
+    expect(result.ignored).toHaveLength(3)
+    expect(result.kept.map((a) => a.id)).toEqual([ids[2], ids[1]])
+    expect(result.deleted.map((a) => a.id)).toEqual([ids[0]])
     const left = (await fx.manager.list()).map((a) => a.id)
-    for (const id of ids) expect(left).toContain(id)
+    expect(left).toContain(ids[2])
+    expect(left).toContain(ids[1])
     // Health does not call a renamed copy a fresh backup.
     const health = await fx.manager.health()
     expect(health.ok).toBe(false)
@@ -468,6 +497,21 @@ describe('TLS and names for the backup and drill connections', () => {
         resolveTarget(source({})),
       ),
     ).toThrow(/misread/)
+  })
+
+  it('refuses an app database named like a drill database', () => {
+    // The drill role checks treat strutvane_drill_* as throwaway, and drills drop such databases.
+    expect(() => resolveTarget(source({ DB_DATABASE: 'strutvane_drill_shop' }))).toThrow(
+      /prefix reserved for throwaway drill databases/,
+    )
+    expect(() =>
+      resolveTarget(
+        source({ BACKUP_DB_URL: 'postgres://b:x@db.internal/STRUTVANE_DRILL_x?sslmode=require' }),
+      ),
+    ).toThrow(/reserved/)
+    expect(resolveTarget(source({ DB_DATABASE: 'shop_strutvane_drill_' })).database).toBe(
+      'shop_strutvane_drill_',
+    )
   })
 })
 

@@ -200,15 +200,34 @@ export function resolveTarget(source: TargetSource): DatabaseTarget {
   const backupUser = source.env('BACKUP_DB_USERNAME')?.trim()
   const migration = settings.migration
   if (backupUrl)
-    return prefixedUrl(source, env, 'BACKUP_DB_', backupUrl, engine, runtime, { keepBase: true })
+    return appTarget(
+      prefixedUrl(source, env, 'BACKUP_DB_', backupUrl, engine, runtime, { keepBase: true }),
+    )
   // A different user never inherits the runtime user's password.
   if (backupUser)
-    return { ...runtime, username: backupUser, password: source.env('BACKUP_DB_PASSWORD') }
+    return appTarget({
+      ...runtime,
+      username: backupUser,
+      password: source.env('BACKUP_DB_PASSWORD'),
+    })
   if (migration?.url !== undefined)
-    return withUrl(runtime, migration.url, 'DB_MIGRATION_URL', migration.sslMode)
+    return appTarget(withUrl(runtime, migration.url, 'DB_MIGRATION_URL', migration.sslMode))
   if (migration?.username !== undefined)
-    return { ...runtime, username: migration.username, password: migration.password }
-  return runtime
+    return appTarget({ ...runtime, username: migration.username, password: migration.password })
+  return appTarget(runtime)
+}
+
+/**
+ * The app's database must not look like a drill database: the drill role checks treat every
+ * `strutvane_drill_*` database as throwaway, and drills drop databases of that name.
+ */
+function appTarget(target: DatabaseTarget): DatabaseTarget {
+  if (target.database !== undefined && /^strutvane_drill_/i.test(target.database))
+    throw new BackupError(
+      'backup_invalid_config',
+      `The app's database "${target.database}" starts with strutvane_drill_, the prefix reserved for throwaway drill databases. Rename the database.`,
+    )
+  return target
 }
 
 /**
