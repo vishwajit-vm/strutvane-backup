@@ -6,7 +6,7 @@
 | Package | `@strutvane/backup` (repo `vishwajit-vm/strutvane-backup`) |
 | Catalogue | hub `docs/research/2026-11-14-package-checklist.md` #25: "encrypted DB and storage backups with restore drills" |
 | Model | spatie/laravel-backup (commands, retention, monitor), plus encryption at rest and restore drills |
-| Needs | `@strutvane/framework` `^0.4.0` (peer + dev), nothing else at runtime |
+| Needs | `@strutvane/framework` `^0.4.0 \|\| ^0.5.0` (peer; dev 0.5.8), nothing else at runtime |
 | Date | 2026-12-13 |
 
 ## 1. Why
@@ -205,7 +205,10 @@ A backup is of the **whole** database and the whole disk prefixes: every tenant.
 | Archive over a limit | `backup_archive_too_large`. |
 | Restore in production without `BACKUP_ALLOW_RESTORE=true` | `backup_restore_refused`. |
 
-## 13. Framework gaps (0.4.2)
+## 13. Framework gaps (0.4.2; re-checked against 0.5.8)
+
+Re-checked on 2026-12-23 against framework 0.5.8: none of items 1–5 has been added. `databaseEnv` is still internal (only `databaseSettings(env, root)` is public, as in 0.4.2), the scheduler's `killTree` is still private, and `StorageDisk` (contract and local driver) is unchanged since 0.4.2 apart from multipart uploads. The 0.5.x database changes (`DB_STATEMENT_TIMEOUT_MS`, `DB_CLIENT_CHECK_INTERVAL_MS`, `DB_RELEASE_CEILING_MS`, `DB_QUERY_CANCEL`, `DB_MAX_CANCELS`) tune the app's pools and do not change how host, user, password, URL or TLS mode are resolved, so this package's credential handling (§9) is unchanged.
+
 
 1. **No public resolver for the app's database settings** (`databaseEnv` in `foundation/database.ts` is internal): this package repeats its mapping of `config/database.ts` keys over `DB_*`. Ask: export `appDatabaseSettings(app)`.
 2. **No public process-tree helper**: the scheduler's tree kill (`timeout()`) is internal; this package has its own (`src/process.ts`). Ask: export it from `/console` or `/schedule`.

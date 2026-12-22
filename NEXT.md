@@ -1,5 +1,15 @@
 # NEXT: `feat/backup-0.1`
 
+## 2026-12-23: brought up to framework 0.5.8 (`latest`)
+
+- **Changed:** dev `@strutvane/framework` 0.4.2 → **0.5.8**; peer, `strutvane.framework` and `strutvane.compat` `^0.4.0` → `^0.4.0 || ^0.5.0`. The source needed no change: no type error, test failure or deprecation warning with 0.5.8. `^0.4.0` stays because the source is unchanged from the 0.4.2-gated branch. README, CLAUDE.md and RFC.md name the new range; `node strut install:backup` (the README's command) is a real command from framework 0.5.0 (on 0.4 it is `node strut add backup`).
+- **RFC §13 gaps re-checked against 0.5.8:** none of the five exists yet (`databaseEnv` still internal, `killTree` still private, `StorageDisk` has no `visibility`, prefix-scoped streaming walk or ranged read). Nothing to swap. The 0.5.x database changes are pool tuning (`DB_STATEMENT_TIMEOUT_MS`, `DB_CLIENT_CHECK_INTERVAL_MS`, `DB_RELEASE_CEILING_MS`, `DB_QUERY_CANCEL`, `DB_MAX_CANCELS`); how host, user, password, URL and TLS are resolved is unchanged (`isLoopbackHost` moved file, same rule), so credential handling (§9) is untouched.
+- **Lockfile:** every `resolved` is `https://registry.npmjs.org` (284 entries); no `file:`/`link:`.
+- **Synced files:** identical to strutvane-tooling `origin/main` c7c8497 `canonical/`. tooling `manifest.json` has **no `backup` target yet** (not added here; tooling is out of scope for this branch).
+- **Gate (2026-12-23, branch `feat/backup-0.1-fw058`):** `npm ci`, then `npm run ci` 3× in a row, exit 0 each: **230 passed / 3 skipped** (the Docker suite) every run, coverage 95.88 / 90.47 / 94.46 / 97.13 each run, build OK. `npm audit --omit=dev --audit-level=high`: 0 vulnerabilities.
+- **Not run:** the real-server Docker suite (`test/servers.test.ts`): Docker Desktop's engine did not answer (`docker info` timed out after 40 s) and it is shared, so it was not restarted. Run it before the release.
+- **Next:** the lead accepts the RFC (port RFC.md to the hub first) and sets up the npm trusted publisher; add the `backup` target to tooling `manifest.json`; run the Docker suite; then merge the PR, set `RELEASE_ENABLED`, then the version PR (never before).
+
 Branch: `feat/backup-0.1` (from `origin/main`, which held only README and LICENSE).
 
 ## Done

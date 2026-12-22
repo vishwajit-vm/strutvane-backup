@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Encrypted backups for Strutvane apps (spatie/laravel-backup): the default database (SQLite snapshot, `pg_dump`, `mysqldump`/`mariadb-dump`) and chosen storage paths, streamed into one AES-256-GCM archive (STREAM construction, `BACKUP_KEY`, never `APP_KEY`) on a framework storage disk; retention, verify, restore drills, a guarded restore, extract and a monitor. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.4.0`) through its public subpaths, never on another add-on. Design: `RFC.md` (to be ported to the hub).
+Encrypted backups for Strutvane apps (spatie/laravel-backup): the default database (SQLite snapshot, `pg_dump`, `mysqldump`/`mariadb-dump`) and chosen storage paths, streamed into one AES-256-GCM archive (STREAM construction, `BACKUP_KEY`, never `APP_KEY`) on a framework storage disk; retention, verify, restore drills, a guarded restore, extract and a monitor. An **add-on**: depends only on `@strutvane/framework` (peer `^0.4.0 || ^0.5.0`, dev 0.5.8) through its public subpaths, never on another add-on. Design: `RFC.md` (to be ported to the hub).
 
 ## Status
 

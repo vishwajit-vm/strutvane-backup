@@ -5,7 +5,7 @@ Encrypted backups for a [Strutvane](https://github.com/vishwajit-vm/strutvane) a
 | | |
 |---|---|
 | Package | `@strutvane/backup` (0.1 in development, not on npm yet) |
-| Needs | `@strutvane/framework` `^0.4.0` (peer); the database's client tools for PostgreSQL or MySQL/MariaDB |
+| Needs | `@strutvane/framework` `^0.4.0 \|\| ^0.5.0` (peer; `node strut install:backup` needs 0.5.0 or later, on 0.4 use `node strut add backup`); the database's client tools for PostgreSQL or MySQL/MariaDB |
 | Design | [`RFC.md`](./RFC.md) (archive format in §5, threat model in §14) |
 | License | MIT |
 
