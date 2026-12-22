@@ -134,16 +134,24 @@ describe('startTool', () => {
       signal: never,
       parentEnv: {
         ...process.env,
-        APP_KEY: 'APPKEY',
-        BACKUP_KEY: 'BACKUPKEY',
-        AWS_SECRET_ACCESS_KEY: 'AWS',
+        APP_KEY: 'app-key-sentinel-4b1d',
+        BACKUP_KEY: 'backup-key-sentinel-9c2e',
+        AWS_SECRET_ACCESS_KEY: 'aws-secret-sentinel-7f3a',
       },
     })
     const env = JSON.parse(out) as Record<string, string>
     expect(env['PGPASSWORD']).toBe('tool-secret')
-    expect(out).not.toContain('APPKEY')
-    expect(out).not.toContain('BACKUPKEY')
-    expect(out).not.toContain('AWS')
+    for (const name of ['APP_KEY', 'BACKUP_KEY', 'AWS_SECRET_ACCESS_KEY']) {
+      expect(env[name]).toBeUndefined()
+    }
+    // Sentinel values, not words like "AWS": a CI runner's PATH can contain "AWSCLIV2".
+    for (const value of [
+      'app-key-sentinel-4b1d',
+      'backup-key-sentinel-9c2e',
+      'aws-secret-sentinel-7f3a',
+    ]) {
+      expect(out).not.toContain(value)
+    }
   })
 
   it('reports a failure with a scrubbed, bounded stderr tail', async () => {
