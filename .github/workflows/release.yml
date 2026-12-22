@@ -1,0 +1,94 @@
+# Managed by strutvane-tooling (canonical/.github/workflows/release.yml). Do not edit in package repos:
+# change it in strutvane-tooling and run `npm run sync` there.
+#
+# Release flow (ADR-0016, "version on main, CI publishes what's new"; ADR-0018, staged publishing):
+#   1. Contributors add changesets. A maintainer runs `npx changeset version` and commits
+#      `chore(release): <name>@<version>` on main.
+#   2. On every push to main, this workflow first runs EVERY production-readiness gate in ci.yml
+#      (hub docs/19: the OS x Node matrix, the repeat run, audit and secrets scan, package-check)
+#      as a called workflow; the release job `needs` it, so a single red gate stages nothing.
+#      Then it runs the full quality gate again on the build it is about to stage, and STAGES the package's
+#      version ONLY if it's neither on npm nor already staged (idempotent). Every repo publishes
+#      exactly one package, from its root. The dist-tag comes from the version: x.y.z → latest,
+#      x.y.z-next.N → latest too (decision #131: before 1.0 every approved release is the default),
+#      x.y.z-canary.N → canary. `latest` never moves backwards. Version first: a `0.0.0` /
+#      `0.0.0-*` placeholder (a new add-on before its first `changeset version`) or a main with
+#      pending changesets in `.changeset/` is a green skip, never a stage.
+#   3. If npm answers 409 (the version already exists), that is a skip, not a failure, but only
+#      after the published tarball's integrity matches this build; a staged-only version is skipped
+#      and this build's integrity is printed for the approver to compare (hub docs/18 §8, security
+#      review F-21).
+#   4. A maintainer approves the staged version on npmjs.com with 2FA; only then is it live. A CI run
+#      alone can never release anything.
+#   5. Staging uses npm TRUSTED PUBLISHING (GitHub OIDC) with provenance. No npm token exists.
+# One-time setup per published package:
+#   1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: owner `vishwajit-vm`,
+#      repository `<this repo>`, workflow `release.yml`, no environment, and BOTH "Allow npm
+#      publish" and "Allow npm dist-tag" left unticked (staged publishing only).
+#   2. GitHub → repo → Settings → Variables → Actions: RELEASE_ENABLED = true.
+# Until step 2 is done this workflow is skipped, so a repo can never try to publish early.
+# Actions are pinned to full commit SHAs (tag in the trailing comment; SHAs checked 2026-11-15).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  # Every gate in ci.yml, exactly as on pull requests. Same condition as the release job, so a repo
+  # that has not enabled releases doesn't run CI twice on each push.
+  ci:
+    if: github.repository_owner == 'vishwajit-vm' && vars.RELEASE_ENABLED == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: ci
+    if: github.repository_owner == 'vishwajit-vm' && vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) + provenance
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      # `npm stage` and the .npmrc guards need a recent npm; pin it so staging never depends on
+      # what the runner bundles (ADR-0018).
+      - name: Use npm 11.19.0 (staged publishing)
+        run: npm install --global npm@11.19.0
+
+      - name: No local-only or non-registry dependencies
+        run: node .github/scripts/check-deps.mjs
+
+      - name: Install (exactly the lockfile; install scripts only from the allowlist)
+        run: npm ci
+
+      - name: Verify registry signatures and provenance of installed packages
+        run: npm audit signatures
+
+      # Gated again on this runner: the tarball staged below is built by this exact run.
+      - name: Quality gate (never publish a broken build)
+        run: npm run ci
+
+      - name: Stage this version if it is new (trusted publishing, provenance; approve on npmjs.com)
+        run: node .github/scripts/publish-if-new.mjs
