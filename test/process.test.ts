@@ -30,10 +30,9 @@ describe('scrub', () => {
     expect(scrub('auth failed for s3cr3t and s3cr3t', ['s3cr3t', ''])).toBe(
       'auth failed for *** and ***',
     )
-    expect(scrub('at postgres://user:pa55@db:5432/x and mysql://root@h', [])).toBe(
-      'at postgres://***@db:5432/x and mysql://***@h',
-    )
-    expect(scrub('PASSWORD=abc pwd = def passwd=ghi', [])).toBe('PASSWORD=*** pwd=*** passwd=***')
+    const withUrls = 'at postgres://user:pa55@db:5432/x and mysql://root@h' // trufflehog:ignore
+    expect(scrub(withUrls, [])).toBe('at postgres://***@db:5432/x and mysql://***@h')
+    expect(scrub('PASSWORD=abc pwd = def passwd=ghi', [])).toBe('PASSWORD=*** pwd=*** passwd=***') // trufflehog:ignore
   })
 })
 
@@ -152,7 +151,7 @@ describe('startTool', () => {
       argv: [
         node,
         '-e',
-        `process.stderr.write('x'.repeat(20000) + ' password hunter2 at postgres://u:hunter2@h/db \\u001b[31m'); process.exit(3)`,
+        `process.stderr.write('x'.repeat(20000) + ' password hunter2 at postgres://u:hunter2@h/db \\u001b[31m'); process.exit(3)`, // trufflehog:ignore
       ],
       env: {},
       secrets: ['hunter2'],

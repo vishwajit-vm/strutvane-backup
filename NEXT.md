@@ -7,6 +7,8 @@
 - **Lockfile:** every `resolved` is `https://registry.npmjs.org` (284 entries); no `file:`/`link:`.
 - **Synced files:** identical to strutvane-tooling `origin/main` c7c8497 `canonical/`. tooling `manifest.json` has **no `backup` target yet** (not added here; tooling is out of scope for this branch).
 - **Gate (2026-12-23, branch `feat/backup-0.1-fw058`):** `npm ci`, then `npm run ci` 3× in a row, exit 0 each: **230 passed / 3 skipped** (the Docker suite) every run, coverage 95.88 / 90.47 / 94.46 / 97.13 each run, build OK. `npm audit --omit=dev --audit-level=high`: 0 vulnerabilities.
+- **Secrets scan (PR #1 failed `security`):** the CI secrets scan reads every commit of a PR, and this branch's history has example database URLs that were not marked. Every example credential in `src/` and `test/` (and one README line) now carries `trufflehog:ignore` on the same line; the PR is opened from a one-commit branch `feat/backup-0.1-fw058` (same tree, parent `main`), and #1 is closed in its favour. The full history stays on `feat/backup-0.1`.
+- **Gate after marking (2026-12-23):** `npm ci`, then `npm run ci` 3× in a row, exit 0 each: **230 passed / 3 skipped** every run, coverage 95.88 / 90.47 / 94.46 / 97.13 each run; audit 0 vulnerabilities.
 - **Not run:** the real-server Docker suite (`test/servers.test.ts`): Docker Desktop's engine did not answer (`docker info` timed out after 40 s) and it is shared, so it was not restarted. Run it before the release.
 - **Next:** the lead accepts the RFC (port RFC.md to the hub first) and sets up the npm trusted publisher; add the `backup` target to tooling `manifest.json`; run the Docker suite; then merge the PR, set `RELEASE_ENABLED`, then the version PR (never before).
 

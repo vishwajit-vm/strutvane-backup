@@ -259,7 +259,7 @@ describe('PostgreSQL (stand-in tools)', () => {
       'pgsql',
       {},
       {
-        BACKUP_DRILL_DB_URL: `postgres://drill_user:${encodeURIComponent('drill-pass')}@drill.internal:6543/postgres?sslmode=require`,
+        BACKUP_DRILL_DB_URL: `postgres://drill_user:${encodeURIComponent('drill-pass')}@drill.internal:6543/postgres?sslmode=require`, // trufflehog:ignore
       },
     )
     await manager.run()
@@ -285,7 +285,7 @@ describe('PostgreSQL (stand-in tools)', () => {
     })
     expect(calls(record).some((c) => c.tool === 'createdb')).toBe(false)
 
-    const drillUrl = 'postgres://drill:drill-pass@drill.internal:5432/postgres'
+    const drillUrl = 'postgres://drill:drill-pass@drill.internal:5432/postgres' // trufflehog:ignore
     const superuser = await serverApp(
       'pgsql',
       { psql: 'privileged' },
@@ -417,7 +417,7 @@ describe('MySQL / MariaDB (stand-in tools)', () => {
     })
     expect(calls(record).some((c) => (c.text ?? '').startsWith('CREATE DATABASE'))).toBe(false)
 
-    const drillUrl = 'mysql://drill:drill-pass@drill.internal:3306/'
+    const drillUrl = 'mysql://drill:drill-pass@drill.internal:3306/' // trufflehog:ignore
     const privileged = await serverApp(
       'mysql',
       { mysql: 'privileged' },
@@ -607,7 +607,7 @@ describe('resolveTarget (which credentials a backup uses)', () => {
       ...base,
       env: env({
         ...pg,
-        BACKUP_DB_URL: 'postgres://u%40x:p%2Fw@10.0.0.5:6000/other?sslmode=verify-full',
+        BACKUP_DB_URL: 'postgres://u%40x:p%2Fw@10.0.0.5:6000/other?sslmode=verify-full', // trufflehog:ignore
       }),
     })
     expect(url).toMatchObject({

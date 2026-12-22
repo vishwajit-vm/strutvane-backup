@@ -45,7 +45,7 @@ if (mode === 'hang') {
   log({ stdin: stdin.length })
   const password = process.env.PGPASSWORD ?? process.env.MYSQL_PWD ?? ''
   process.stderr.write(
-    `FATAL: password authentication failed for user "backup" (password was ${password}) at postgres://backup:${password}@db/shop\n`,
+    `FATAL: password authentication failed for user "backup" (password was ${password}) at postgres://backup:${password}@db/shop\n`, // trufflehog:ignore
   )
   process.exit(2)
 } else if (tool === 'pg_dump' || tool === 'mysqldump' || tool === 'mariadb-dump') {

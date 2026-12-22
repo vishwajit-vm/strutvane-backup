@@ -111,7 +111,7 @@ A drill restores an archive into a throwaway target and checks it: a temp file f
   CREATE ROLE strutvane_drill LOGIN PASSWORD '…' CREATEDB BYPASSRLS;
   ```
 
-  A separate server is better still: `BACKUP_DRILL_DB_URL=postgres://strutvane_drill:…@drill-db:5432/postgres`.
+  A separate server is better still: `BACKUP_DRILL_DB_URL=postgres://strutvane_drill:…@drill-db:5432/postgres`. <!-- trufflehog:ignore -->
 - **MySQL/MariaDB:** the drill user must have no roles granted (the dump could `SET ROLE ALL`), must see no database except drill databases, and must hold no global privilege at all (only `USAGE`): `SUPER`, `FILE`, `SHUTDOWN`, `SYSTEM_VARIABLES_ADMIN`, the definer privileges (a `DEFINER=root` routine would run as root) and every other global grant reach beyond the drill database. One MySQL connection can write to every database it has rights on:
 
   ```sql

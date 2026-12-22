@@ -118,7 +118,7 @@ function configValue(source: TargetSource, path: string): string | undefined {
  * The parts of a database URL, the password included (kept out of every message).
  *
  * @example
- * parseDatabaseUrl('postgres://u:p@db:5432/shop', 'BACKUP_DB_URL').database // 'shop'
+ * parseDatabaseUrl('postgres://u:p@db:5432/shop', 'BACKUP_DB_URL').database // 'shop' // trufflehog:ignore
  */
 export function parseDatabaseUrl(
   url: string,

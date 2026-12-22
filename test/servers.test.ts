@@ -180,7 +180,7 @@ describe.skipIf(!DOCKER)(`PostgreSQL 18 in Docker (${DOCKER ? 'running' : REASON
 
     // Production: the drill needs its own connection, and a superuser one is refused.
     const drillUrl = (user: string, password: string): string =>
-      `postgres://${user}:${password}@127.0.0.1:5432/postgres?sslmode=disable`
+      `postgres://${user}:${password}@127.0.0.1:5432/postgres?sslmode=disable` // trufflehog:ignore
     const prodBackup = inProduction(options, {})
     const prodRun = await prodBackup.run()
     await expect(prodBackup.drill(prodRun.archive.id)).rejects.toMatchObject({

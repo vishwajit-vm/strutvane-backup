@@ -152,7 +152,7 @@ describe('resolveTarget sources', () => {
       env: env({
         APP_ENV: 'local',
         DB_CONNECTION: 'mysql',
-        DB_URL: 'mysql://app:pw@db.local/shop',
+        DB_URL: 'mysql://app:pw@db.local/shop', // trufflehog:ignore
         DB_SSL_CA: 'certs/ca.pem',
       }),
     })
@@ -172,7 +172,7 @@ describe('resolveTarget sources', () => {
         DB_CONNECTION: 'pgsql',
         DB_HOST: '127.0.0.1',
         DB_DATABASE: 'shop',
-        DB_MIGRATION_URL: 'postgres://owner:o@127.0.0.1:5433/shop',
+        DB_MIGRATION_URL: 'postgres://owner:o@127.0.0.1:5433/shop', // trufflehog:ignore
       }),
     })
     expect(owner).toMatchObject({ username: 'owner', password: 'o', port: 5433 })

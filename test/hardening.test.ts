@@ -418,7 +418,7 @@ describe('TLS and names for the backup and drill connections', () => {
   })
 
   it('gives BACKUP_DB_URL the framework rules for its own host', () => {
-    const remote = 'postgres://backup:x@db.internal:5432/shop'
+    const remote = 'postgres://backup:x@db.internal:5432/shop' // trufflehog:ignore
     expect(resolveTarget(source({ BACKUP_DB_URL: remote })).sslMode).toBe('verify-full')
     expect(() => resolveTarget(source({ BACKUP_DB_URL: `${remote}?sslmode=disable` }))).toThrow(
       /BACKUP_DB_SSLMODE/,
@@ -431,17 +431,17 @@ describe('TLS and names for the backup and drill connections', () => {
     expect(
       resolveTarget(source({ BACKUP_DB_URL: remote, BACKUP_DB_SSLMODE: 'require' })).sslMode,
     ).toBe('require')
-    const local = resolveTarget(source({ BACKUP_DB_URL: 'postgres://backup:x@localhost/shop' }))
+    const local = resolveTarget(source({ BACKUP_DB_URL: 'postgres://backup:x@localhost/shop' })) // trufflehog:ignore
     expect(local).toMatchObject({ host: 'localhost', username: 'backup', sslMode: undefined })
-    expect(() =>
-      resolveTarget(source({ BACKUP_DB_URL: 'postgres://backup:x@:5432/shop' })),
+    expect(
+      () => resolveTarget(source({ BACKUP_DB_URL: 'postgres://backup:x@:5432/shop' })), // trufflehog:ignore
     ).toThrow(/must name the server's host|not a valid URL/)
   })
 
   it('gives BACKUP_DRILL_DB_URL its own connection, checked the same way', () => {
     const app = resolveTarget(source({}))
     const drill = resolveDrillTarget(
-      source({ BACKUP_DRILL_DB_URL: 'postgres://drill:d@drill.internal/postgres' }),
+      source({ BACKUP_DRILL_DB_URL: 'postgres://drill:d@drill.internal/postgres' }), // trufflehog:ignore
       app,
     )
     expect(drill).toMatchObject({
@@ -454,7 +454,7 @@ describe('TLS and names for the backup and drill connections', () => {
     expect(() =>
       resolveDrillTarget(
         source({
-          BACKUP_DRILL_DB_URL: 'postgres://drill:d@drill.internal/postgres?sslmode=prefer',
+          BACKUP_DRILL_DB_URL: 'postgres://drill:d@drill.internal/postgres?sslmode=prefer', // trufflehog:ignore
         }),
         app,
       ),
@@ -488,12 +488,12 @@ describe('TLS and names for the backup and drill connections', () => {
   it('refuses database names a dump tool would read as an option or a connection string', () => {
     for (const name of ['-x', 'a=b', 'postgres://evil/x', 'a\nb'])
       expect(() => resolveTarget(source({ DB_DATABASE: name }))).toThrow(/misread/)
-    expect(() =>
-      resolveTarget(source({ BACKUP_DB_URL: 'postgres://b:x@localhost/host%3Devil' })),
+    expect(
+      () => resolveTarget(source({ BACKUP_DB_URL: 'postgres://b:x@localhost/host%3Devil' })), // trufflehog:ignore
     ).toThrow(/BACKUP_DB_URL names a database/)
     expect(() =>
       resolveDrillTarget(
-        source({ BACKUP_DRILL_DB_URL: 'postgres://d:x@localhost/-x' }),
+        source({ BACKUP_DRILL_DB_URL: 'postgres://d:x@localhost/-x' }), // trufflehog:ignore
         resolveTarget(source({})),
       ),
     ).toThrow(/misread/)
@@ -506,7 +506,7 @@ describe('TLS and names for the backup and drill connections', () => {
     )
     expect(() =>
       resolveTarget(
-        source({ BACKUP_DB_URL: 'postgres://b:x@db.internal/STRUTVANE_DRILL_x?sslmode=require' }),
+        source({ BACKUP_DB_URL: 'postgres://b:x@db.internal/STRUTVANE_DRILL_x?sslmode=require' }), // trufflehog:ignore
       ),
     ).toThrow(/reserved/)
     expect(resolveTarget(source({ DB_DATABASE: 'shop_strutvane_drill_' })).database).toBe(
