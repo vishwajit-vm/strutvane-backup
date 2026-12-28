@@ -55,7 +55,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       name: 'backup:run',
       description: 'Back up the database and storage into an encrypted archive',
       details:
-        'Writes <path>/<name>/<id>.svbak on the backup disk (config/backup.ts), encrypted with BACKUP_KEY. Scheduled daily by default.',
+        'Writes <path>/<name>/<environment>/<id>.svbak on the backup disk (config/backup.ts), where <environment> is APP_ENV (production when unset), encrypted with BACKUP_KEY. Scheduled daily by default.',
       flags: {
         only: {
           type: 'string',
@@ -115,7 +115,7 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       args: { id: { description: 'The archive id (backup:list)' } },
       examples: [
         'node strut backup:verify',
-        'node strut backup:verify 2026-12-13-013000-0123456789abcdef',
+        'node strut backup:verify 2026-12-13-013000-1f2e3d4c5b6a7980-0123456789abcdef',
       ],
       async run(ctx) {
         const signal = signalOf(ctx)
@@ -201,7 +201,9 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
           description: 'Restore only one part',
         },
       },
-      examples: ['node strut backup:restore 2026-12-13-013000-0123456789abcdef --force'],
+      examples: [
+        'node strut backup:restore 2026-12-13-013000-1f2e3d4c5b6a7980-0123456789abcdef --force',
+      ],
       async run(ctx) {
         const id = ctx.args.id
         const only = onlyFlag(ctx.flags.only)
@@ -232,11 +234,11 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       name: 'backup:extract',
       description: 'Decrypt a backup into a new folder (manual recovery)',
       details:
-        'The folder must not exist yet or be empty. Files keep their archive paths (database/…, storage/<disk>/…). The output is unencrypted: delete it when done.',
+        'The folder must not exist yet (an existing folder is refused, even an empty one); it is created private. Files keep their archive paths (database/…, storage/<disk>/…). The output is unencrypted: delete it when done.',
       args: { id: { description: 'The archive id (backup:list)', required: true } },
       flags: { to: { type: 'string', description: 'The folder to create', valueName: '<folder>' } },
       examples: [
-        'node strut backup:extract 2026-12-13-013000-0123456789abcdef --to=storage/recovery',
+        'node strut backup:extract 2026-12-13-013000-1f2e3d4c5b6a7980-0123456789abcdef --to=storage/recovery',
       ],
       async run(ctx) {
         const to = ctx.flags.to
