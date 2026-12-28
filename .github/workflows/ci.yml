@@ -1,0 +1,245 @@
+# Managed by strutvane-tooling (canonical/.github/workflows/ci.yml). Do not edit in package repos:
+# change it in strutvane-tooling and run `npm run sync` there.
+#
+# The machine-checked production-readiness gates (hub docs/19, R1–R9; binding since 2026-11-15).
+# Runs on every push to main and every pull request, and is CALLED by release.yml
+# (`workflow_call`), so nothing is staged on npm unless every job here is green.
+#   verify         R1 + R2: the full gate (`npm run ci` = lint + typecheck + test + build) plus the
+#                  code rules, on Linux, Windows and macOS × Node 24 and 26 (both LTS).
+#   repeat         R2: the test suite three times in a row; one red run means a flaky test.
+#   security       R3: `npm audit --omit=dev --audit-level=high` and a TruffleHog secrets scan.
+#   package-check  R5: tarball contents, publint and @arethetypeswrong/cli on the packed tarball.
+#   integration    R2: `npm run test:integration` against real servers (Docker on the Linux runner),
+#                  only in repos that define that script; elsewhere the job checks and passes.
+# Every job runs Node with --unhandled-rejections=strict (R2): a forgotten rejection crashes the
+# test run instead of passing silently.
+# npm only (hub docs/18 §7). Dependencies always come from the npm registry exactly as pinned in
+# package-lock.json; CI never sees a sibling checkout (dry run §5.2).
+# Actions are pinned to full commit SHAs (tag in the trailing comment; SHAs checked 2026-11-15) to
+# prevent supply-chain attacks through moved tags; Dependabot keeps them up to date. Tools run
+# with npm exec are pinned to exact versions.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # When release.yml calls this workflow, github.workflow is "Release", so the call gets its own
+  # group and never cancels (or is cancelled by) the push-triggered CI run. Only pull requests
+  # cancel superseded runs; a run on main always finishes.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_OPTIONS: --unhandled-rejections=strict
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [24, 26]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node ${{ matrix.node }} (npm cache keyed on package-lock.json)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # The .npmrc guards (strict-allow-scripts, min-release-age, allow-git) need npm >= 11.19, and
+      # an older npm ignores them silently. Pin it so the gate never depends on the bundled npm.
+      - name: Use npm 11.19.0
+        run: npm install --global npm@11.19.0
+
+      - name: No local-only or non-registry dependencies
+        run: node .github/scripts/check-deps.mjs
+
+      - name: Code rules (no console in src/, every TODO/FIXME names an issue)
+        run: node .github/scripts/check-code-rules.mjs
+
+      - name: Install (exactly the lockfile; install scripts only from the allowlist)
+        run: npm ci
+
+      - name: Verify registry signatures and provenance of installed packages
+        run: npm audit signatures
+
+      - name: Quality gate (lint, typecheck, test, build)
+        run: npm run ci
+
+  repeat:
+    name: repeat (tests 3x, flaky-test check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Use npm 11.19.0
+        run: npm install --global npm@11.19.0
+
+      - name: Install
+        run: npm ci
+
+      # Some suites test the built output, so build once first.
+      - name: Build
+        run: npm run build
+
+      - name: Tests, three runs in a row (all must pass)
+        shell: bash
+        run: |
+          for run in 1 2 3; do
+            echo "::group::test run $run of 3"
+            npm test
+            echo "::endgroup::"
+          done
+
+  security:
+    name: security (audit, secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out (full history, so the secrets scan sees every pushed commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Use npm 11.19.0
+        run: npm install --global npm@11.19.0
+
+      # Runtime dependencies only: dev tools never reach users. Reads package-lock.json; no install.
+      - name: No high or critical advisories in production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # TruffleHog OSS (AGPL-3.0, free; gitleaks-action needs a paid licence for organisations).
+      # The action pulls the scanner image by `version`, so the image is pinned by tag AND digest;
+      # pinning only the action SHA would still run whatever "latest" is. Verified and unknown
+      # findings fail the job; unverified pattern matches (test fixtures) are not reported.
+      - name: Secrets scan (commits in this push or pull request)
+        uses: trufflesecurity/trufflehog@3bd2b5887eb0efb8fa18bfd1d296032924e4ffdc # v3.99.9
+        with:
+          version: 3.99.9@sha256:2ec535840f860aa27f11fee20222fb790326ecd66325c96bd49d02ec6af46eca
+          extra_args: --results=verified,unknown
+
+  package-check:
+    name: package-check (tarball, publint, attw)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Use npm 11.19.0
+        run: npm install --global npm@11.19.0
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Tarball contents (no tests, fixtures, secrets or local map paths; engines; docs files)
+        run: node .github/scripts/check-package.mjs
+
+      - name: Pack the tarball that would be published
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack"
+
+      - name: publint (package.json and exports are valid for every consumer)
+        shell: bash
+        run: npm exec --yes --package=publint@0.3.25 -- publint run "$RUNNER_TEMP"/pack/*.tgz --strict
+
+      # esm-only profile: Strutvane packages are ESM-only by design, so the node10 and
+      # node16-from-CJS resolutions are expected to fail and are not checked; node16 (ESM) and
+      # bundler resolution must be clean (docs/19 R5).
+      - name: Are the types wrong? (exports resolve in TypeScript, node16 and bundler)
+        shell: bash
+        run: npm exec --yes --package=@arethetypeswrong/cli@0.18.5 -- attw "$RUNNER_TEMP"/pack/*.tgz --profile esm-only
+
+  # Suites that need a real server (Redis with ACL users and TLS, Postgres, S3-compatible storage)
+  # live in `npm run test:integration`, which `npm run ci` doesn't run. Before this job they ran only
+  # when someone remembered to start them locally (strutvane-tooling#5). A repo opts in by defining
+  # the script; GitHub's Linux runners have Docker, and STRUTVANE_TEST_DOCKER=require makes suites
+  # that use the shared server helper fail instead of skipping when Docker is missing.
+  integration:
+    name: integration (real servers, when the repo has test:integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      STRUTVANE_TEST_DOCKER: require
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Does this repo define test:integration?
+        id: suite
+        shell: bash
+        run: |
+          present=$(node -p "Boolean(require('./package.json').scripts?.['test:integration'])")
+          echo "present=$present" >> "$GITHUB_OUTPUT"
+          [ "$present" = true ] || echo "No test:integration script: nothing to run."
+
+      - name: Set up Node 24
+        if: steps.suite.outputs.present == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Use npm 11.19.0
+        if: steps.suite.outputs.present == 'true'
+        run: npm install --global npm@11.19.0
+
+      - name: Install
+        if: steps.suite.outputs.present == 'true'
+        run: npm ci
+
+      # Some suites test the built output, so build once first.
+      - name: Build
+        if: steps.suite.outputs.present == 'true'
+        run: npm run build
+
+      - name: Integration tests against real servers
+        if: steps.suite.outputs.present == 'true'
+        run: npm run test:integration
