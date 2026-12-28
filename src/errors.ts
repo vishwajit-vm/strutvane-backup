@@ -80,7 +80,7 @@ export const HINTS: Readonly<Record<BackupErrorCode, string>> = Object.freeze({
   backup_restore_failed:
     'Read the message. A SQLite database is kept next to the file as .before-restore-<time>; PostgreSQL restores are all or nothing.',
   backup_extract_refused:
-    'Pass --to with a folder that does not exist yet or is empty; the archive entry named in the message is not a plain file path.',
+    'Pass --to with a folder that does not exist yet (an existing folder is refused, even an empty one); the archive entry named in the message is not a plain file path.',
   backup_nothing_to_back_up:
     'Turn on database: true or list storage paths in config/backup.ts, or drop --only.',
 })

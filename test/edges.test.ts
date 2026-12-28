@@ -13,7 +13,7 @@ import type { DatabaseEngineDriver } from '../src/database/engine.ts'
 import { sqliteEngine } from '../src/database/sqlite.ts'
 import { describeTarget, resolveTarget } from '../src/database/target.ts'
 import { BackupManager } from '../src/manager.ts'
-import { listArchives, storageEntries } from '../src/storage.ts'
+import { listArchives, parseArchiveId, storageEntries } from '../src/storage.ts'
 import { backupApp, optionsOf, seedSqlite, tempDir, withEngines } from './helpers/app.ts'
 
 function file(key: string, size = 1): StoredFile {
@@ -408,5 +408,38 @@ describe('status file failures', () => {
     expect(fx.logger.entries.some((e) => e.message === 'backup: could not write status.json')).toBe(
       true,
     )
+  })
+})
+
+describe('command help', () => {
+  // The help text is the first thing an operator copies; an example id the id pattern refuses
+  // would fail with backup_not_found and teach the wrong shape.
+  it('uses only archive ids in its examples that the id pattern accepts', () => {
+    const commands = backupCommands({
+      manager: () => {
+        throw new Error('not called')
+      },
+      run: (work) => work(),
+    })
+    const ids = commands.flatMap((c) =>
+      (c.examples ?? []).flatMap(
+        (example) => example.match(/\b\d{4}-\d{2}-\d{2}-[0-9a-f-]+/g) ?? [],
+      ),
+    )
+    expect(ids.length).toBeGreaterThan(0)
+    for (const id of ids) expect(parseArchiveId(id), id).toBeDefined()
+  })
+
+  it('tells the truth about where archives go and what --to accepts', () => {
+    const commands = backupCommands({
+      manager: () => {
+        throw new Error('not called')
+      },
+      run: (work) => work(),
+    })
+    const details = (name: string): string => commands.find((c) => c.name === name)?.details ?? ''
+    expect(details('backup:run')).toContain('<path>/<name>/<environment>/<id>.svbak')
+    expect(details('backup:run')).toContain('APP_ENV')
+    expect(details('backup:extract')).not.toMatch(/or be empty/)
   })
 })

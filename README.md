@@ -129,7 +129,7 @@ A restore replaces **the whole database and the backed-up files for every tenant
 
 1. `--force`;
 2. the phrase `restore <id>`, typed at the prompt or passed as `--confirm="restore <id>"`;
-3. in production (any `APP_ENV` but `local`, `development`, `dev`, `testing`, `test`, or unset), `BACKUP_ALLOW_RESTORE=true` in the environment, for the duration of the restore only;
+3. in production (any `APP_ENV` but `local`, `development`, `dev`, `testing` and `test`; unset counts as production), `BACKUP_ALLOW_RESTORE=true` in the environment, for the duration of the restore only;
 4. outside local/testing, the framework's own `--i-understand` for destructive commands.
 
 The archive is verified completely first, so a damaged or tampered archive changes nothing. Then:
