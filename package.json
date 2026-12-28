@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/backup",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Encrypted database and storage backups for a Strutvane app, with retention, verification and restore drills (in the spirit of spatie/laravel-backup).",
   "keywords": [
     "strutvane",
