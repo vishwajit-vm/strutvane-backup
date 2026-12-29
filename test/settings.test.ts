@@ -3,7 +3,7 @@
  * value is refused by name; retention keeps the right archives and never the last one (property
  * tested); archive ids are parsed strictly.
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { asBackupError, BackupError, HINTS, isBackupError } from '../src/errors.ts'
 import { backupKeyring, parseBackupKey } from '../src/keys.ts'
@@ -206,8 +206,8 @@ describe('retention', () => {
     expect(keep.map((a) => a.id)).toEqual([archives[0]?.id])
   })
 
-  it('never removes the newest, never keeps more periods than asked (property)', () => {
-    fc.assert(
+  it('never removes the newest, never keeps more periods than asked (property)', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(fc.integer({ min: 0, max: 400 * 24 }), { minLength: 1, maxLength: 60 }),
         fc.nat({ max: 10 }),

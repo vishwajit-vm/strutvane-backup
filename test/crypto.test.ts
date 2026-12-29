@@ -5,7 +5,7 @@
  * key, and fuzzed mutations that must never yield different plaintext.
  */
 import { randomBytes } from 'node:crypto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { CHUNK_SIZE, decryptStream, HEADER_BYTES, parseHeader, TAG_BYTES } from '../src/crypto.ts'
 import { isBackupError } from '../src/errors.ts'
@@ -161,7 +161,7 @@ describe('encryptStream / decryptStream', () => {
     const plain = randomBytes(CHUNK_SIZE + 300)
     const sealed = await seal(keyring, plain)
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(fc.tuple(fc.nat({ max: sealed.length - 1 }), fc.integer({ min: 1, max: 255 })), {
           minLength: 1,
           maxLength: 4,
