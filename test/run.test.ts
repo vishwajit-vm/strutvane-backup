@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import type { DatabaseEngineDriver } from '../src/database/engine.ts'
-import { BackupManager } from '../src/manager.ts'
+import { BackupManager, VERSION } from '../src/manager.ts'
 import { listArchives } from '../src/storage.ts'
 import { backupApp, leftoverTemps, newKey, optionsOf, withEngines } from './helpers/app.ts'
 
@@ -52,7 +52,7 @@ describe('backup:run', () => {
     expect(verified.manifest.entries.find((e) => e.key === 'invoices/1.pdf')?.contentType).toBe(
       'application/pdf',
     )
-    expect(verified.manifest.versions).toMatchObject({ backup: '0.1.0' })
+    expect(verified.manifest.versions).toMatchObject({ backup: VERSION })
     expect(fx.events.map((e) => e.type)).toEqual(['backup.succeeded'])
     expect(leftoverTemps(fx.tempBase)).toEqual([])
   })
