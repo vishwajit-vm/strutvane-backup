@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { type ArchiveEntry, archiveStream, MAX_DATA_CHUNK, readArchive } from '../src/archive.ts'
 import { isBackupError } from '../src/errors.ts'
@@ -343,8 +343,8 @@ describe('archive writer and reader', () => {
     expect(await codeOf(read(bytes, keyring))).toBe('backup_archive_mismatch')
   })
 
-  it('never accepts a path that escapes, whatever the input (fuzz)', () => {
-    fc.assert(
+  it('never accepts a path that escapes, whatever the input (fuzz)', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 60, unit: 'binary' }), (path) => {
         const meaning = parseEntryPath(path)
         if (meaning === undefined) return
@@ -356,7 +356,7 @@ describe('archive writer and reader', () => {
       }),
       { numRuns: 2000 },
     )
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.constantFrom('a', 'b', '.', '..', '', 'A', 'x.y', '\\', ':', 'con', '-', '_'), {
           maxLength: 6,
@@ -376,7 +376,7 @@ describe('archive writer and reader', () => {
   it('survives random inner bytes with a valid key: only BackupErrors, never a crash (fuzz)', async () => {
     const { keyring } = testKeyring()
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ maxLength: 400 }), async (noise) => {
+      fc.property(fc.uint8Array({ maxLength: 400 }), async (noise) => {
         const inner = Buffer.concat([
           Buffer.from([0x53, 0x56, 0x42, 0x49, 0x01]),
           Buffer.from(noise),
