@@ -1,10 +1,14 @@
 # @strutvane/backup
 
+[![npm](https://img.shields.io/npm/v/@strutvane/backup)](https://www.npmjs.com/package/@strutvane/backup)
+
+**npm:** [`@strutvane/backup`](https://www.npmjs.com/package/@strutvane/backup) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
 Encrypted backups for a [Strutvane](https://github.com/vishwajit-vm/strutvane) app: the database and the storage paths you choose, in one archive encrypted with a key of its own, on any storage disk, with retention, verification and **restore drills** that prove a backup actually restores. In the spirit of [spatie/laravel-backup](https://github.com/spatie/laravel-backup).
 
 | | |
 |---|---|
-| Package | `@strutvane/backup` (0.1 in development, not on npm yet) |
+| Package | `@strutvane/backup` (0.1.0 on npm) |
 | Needs | `@strutvane/framework` `^0.4.0 \|\| ^0.5.0` (peer; `node strut install:backup` needs 0.5.0 or later, on 0.4 use `node strut add backup`); the database's client tools for PostgreSQL or MySQL/MariaDB |
 | Design | [`RFC.md`](./RFC.md) (archive format in §5, threat model in §14) |
 | License | MIT |
