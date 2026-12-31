@@ -2,15 +2,21 @@
 # change it in strutvane-tooling and run `npm run sync` there.
 #
 # The machine-checked production-readiness gates (hub docs/19, R1–R9; binding since 2026-11-15).
-# Runs on every push to main and every pull request, and is CALLED by release.yml
+# Runs on every push to main, every pull request and every night, and is CALLED by release.yml
 # (`workflow_call`), so nothing is staged on npm unless every job here is green.
 #   verify         R1 + R2: the full gate (`npm run ci` = lint + typecheck + test + build) plus the
-#                  code rules, on Linux, Windows and macOS × Node 24 and 26 (both LTS).
+#                  code rules, on Linux and Windows × Node 24 and 26 (both LTS).
+#   verify-macos   the same gate on macOS, Node 24. Required where it protects users: release runs,
+#                  the nightly run, manual runs, and pushes to main in repos without releases.
+#                  Skipped on pull requests (see the job for why, and how to opt a PR in).
 #   repeat         R2: the test suite three times in a row; one red run means a flaky test.
 #   security       R3: `npm audit --omit=dev --audit-level=high` and a TruffleHog secrets scan.
 #   package-check  R5: tarball contents, publint and @arethetypeswrong/cli on the packed tarball.
 #   integration    R2: `npm run test:integration` against real servers (Docker on the Linux runner),
 #                  only in repos that define that script; elsewhere the job checks and passes.
+#   passed         the ONE check the "Protect main" ruleset needs: green only when every job above
+#                  is green (verify-macos may be skipped only where it is meant to be skipped).
+#   nightly-report on the nightly run only: opens (or comments on) an issue when a gate fails.
 # Every job runs Node with --unhandled-rejections=strict (R2): a forgotten rejection crashes the
 # test run instead of passing silently.
 # npm only (hub docs/18 §7). Dependencies always come from the npm registry exactly as pinned in
@@ -24,6 +30,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly, on main: the run that keeps macOS (and runner-image drift) covered without making
+  # anyone wait. 00:23 UTC (05:53 IST) is off the hour (GitHub delays on-the-hour schedules) and
+  # outside the lead's working hours, when the org's five macOS slots are free.
+  schedule:
+    - cron: "23 0 * * *"
   workflow_dispatch:
   workflow_call:
 
@@ -48,25 +59,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [24, 26]
-        # macOS runs on Node 24 only (the minimum we support): GitHub's free plan runs at most
-        # five macOS jobs at a time across the org, and macOS × Node 26 doubled that queue.
-        # Node 26 is still tested on Linux and Windows; `verify (macos-latest, node 24)` stays a
-        # required check (the lead, 2026-12-28).
-        exclude:
-          - os: macos-latest
-            node: 26
-    steps:
+    # The steps read the Node version from env, so verify-macos can reuse them (YAML anchor below).
+    env:
+      NODE: ${{ matrix.node }}
+    # A YAML anchor (GitHub Actions supports anchors since 2025-09-18; merge keys `<<` are not
+    # supported): verify-macos runs exactly these steps, so the two can never drift apart.
+    steps: &verify-steps
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Node ${{ matrix.node }} (npm cache keyed on package-lock.json)
+      - name: Set up Node ${{ env.NODE }} (npm cache keyed on package-lock.json)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ env.NODE }}
           cache: npm
 
       # The .npmrc guards (strict-allow-scripts, min-release-age, allow-git) need npm >= 11.19, and
@@ -88,6 +97,34 @@ jobs:
 
       - name: Quality gate (lint, typecheck, test, build)
         run: npm run ci
+
+  # macOS has its own job (same steps) so it can be skipped on pull requests with a job-level `if`.
+  # Why: GitHub's free plan runs at most FIVE macOS jobs at a time across the whole org (standard
+  # runners; docs.github.com/en/actions/reference/limits), shared by ~40 repos. On 29 Dec 2026
+  # macOS jobs queued for hours or were cancelled without ever getting a runner, while the same
+  # gate finished within minutes once a runner started (hub docs/research/2026-12-29-macos-ci-runners.md).
+  # Where macOS runs (the condition below; keep it identical to SKIPPABLE in `passed`):
+  #   - release runs (release.yml calls this workflow, so github.workflow is "Release"): nothing is
+  #     staged on npm without a green macOS run;
+  #   - the nightly schedule and manual runs. To check a PR on macOS before merging, run
+  #     `gh workflow run ci.yml --ref <branch>`: a manual run on the PR branch includes macOS;
+  #   - pushes to main in repos without releases (RELEASE_ENABLED unset). Where releases are
+  #     enabled, the Release run's macOS job covers the push, so macOS isn't run twice per merge.
+  # The job name stays `verify (macos-latest, node 24)`, the check name the ruleset has required
+  # since 2026-11-30. A job skipped by its `if` reports success, so PRs stop waiting for macOS
+  # as soon as this file is synced; the lead's ruleset change (require `ci passed`) follows.
+  verify-macos:
+    name: verify (macos-latest, node 24)
+    if: github.workflow == 'Release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.RELEASE_ENABLED != 'true')
+    runs-on: macos-latest
+    # The gate takes minutes on macOS once a runner starts; 20 matches verify. timeout-minutes does
+    # not count time spent waiting for a runner.
+    timeout-minutes: 20
+    env:
+      # Node 24 only, the minimum we support: macOS × Node 26 doubled the queue (the lead,
+      # 2026-12-28). Node 26 runs on Linux and Windows.
+      NODE: 24
+    steps: *verify-steps
 
   repeat:
     name: repeat (tests 3x, flaky-test check)
@@ -250,3 +287,59 @@ jobs:
       - name: Integration tests against real servers
         if: steps.suite.outputs.present == 'true'
         run: npm run test:integration
+
+  # The ONE required check (job name `ci passed`). Requiring each job by name in the ruleset of
+  # ~40 repos made every CI change a ruleset change, and couldn't say "macOS only on release".
+  # `if: always()` so it reports even when a gate fails or is cancelled (a skipped aggregator would
+  # count as success). check-gates.mjs fails unless every needed job succeeded; only the jobs in
+  # SKIPPABLE may be skipped, and SKIPPABLE is empty whenever verify-macos must run (the same
+  # condition as verify-macos's `if`, inverted).
+  passed:
+    name: ci passed
+    if: always()
+    needs: [verify, verify-macos, repeat, security, package-check, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out (for the gate script)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Every gate passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          SKIPPABLE: ${{ (github.workflow == 'Release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.RELEASE_ENABLED != 'true')) && '' || 'verify-macos' }}
+        run: node .github/scripts/check-gates.mjs
+
+  # Nightly only: a failing gate on main opens an issue (or comments on the open one), so a
+  # macOS-only break is seen the next morning instead of at release time. Not on pull requests or
+  # pushes: there the red check is the signal. `!cancelled()`: a run someone cancelled opens nothing.
+  nightly-report:
+    name: nightly report
+    needs: [passed]
+    # Wrapped in ${{ }}: a bare `!` at the start of a YAML value would be read as a YAML tag.
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.passed.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # open or comment on the "Nightly CI failed" issue; nothing else
+    steps:
+      - name: Open or update the nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          title="Nightly CI failed on main"
+          body="The nightly CI run on main failed: $RUN_URL
+          The \`ci passed\` job lists each gate's result. A macOS job that was cancelled without
+          steps never got a runner: re-run it with \`gh run rerun ${{ github.run_id }} --failed\`."
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

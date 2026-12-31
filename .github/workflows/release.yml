@@ -7,6 +7,11 @@
 #   2. On every push to main, this workflow first runs EVERY production-readiness gate in ci.yml
 #      (hub docs/19: the OS x Node matrix, the repeat run, audit and secrets scan, package-check)
 #      as a called workflow; the release job `needs` it, so a single red gate stages nothing.
+#      macOS is REQUIRED here: ci.yml skips its macOS job on pull requests (GitHub's free plan runs
+#      five macOS jobs at a time across the org) but runs it when github.workflow is "Release",
+#      which is why this workflow's `name` must stay "Release". If the macOS job is cancelled
+#      without getting a runner ("not acquired by Runner ... capacity constraints"), nothing is
+#      staged; re-run it with `gh run rerun <run id> --failed` (the fallback: never a skip).
 #      Then it runs the full quality gate again on the build it is about to stage, and STAGES the package's
 #      version ONLY if it's neither on npm nor already staged (idempotent). Every repo publishes
 #      exactly one package, from its root. The dist-tag comes from the version: x.y.z → latest,
