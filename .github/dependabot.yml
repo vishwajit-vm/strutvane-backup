@@ -1,5 +1,7 @@
 # Managed by strutvane-tooling (canonical/.github/dependabot.yml).
 # Weekly, grouped update PRs. CI must pass before anything merges.
+# Grouping keeps the PR count (and CI load) low: one PR per repo for dev minor/patch updates and
+# one for dev majors, instead of one PR per package (124 open PRs on 2026-12-31 before this).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -14,14 +16,22 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     ignore:
       # TypeScript is deliberately pinned to 6.x: TypeScript 7 (Go) ships no compiler API yet, and
       # Strutvane's codegen (ts-morph) depends on it. Move to 7 only through an ADR, once 7.1's API
       # exists. See docs/11-technology-decisions.md in the hub.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # @types/node follows Node itself: packages target Node 24 (engines >=24), so a newer major
+      # describes APIs our minimum Node lacks. Move it with the Node floor, by hand.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-dependencies:
         dependency-type: development
         update-types: [minor, patch]
+      # Breaking dev-tool updates arrive together, in one PR to migrate in one go.
+      dev-dependencies-major:
+        dependency-type: development
+        update-types: [major]
