@@ -53,8 +53,12 @@ jobs:
   ci:
     if: github.repository_owner == 'vishwajit-vm' && vars.RELEASE_ENABLED == 'true'
     uses: ./.github/workflows/ci.yml
+    # A called workflow's jobs may not ask for more than this grants, even jobs that are skipped:
+    # ci.yml's nightly-report job declares issues: write (it runs only on the nightly schedule,
+    # never in a release), so without it here every release run fails at startup (31 Dec).
     permissions:
       contents: read
+      issues: write
 
   release:
     needs: ci
