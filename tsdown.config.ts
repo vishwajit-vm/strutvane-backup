@@ -5,6 +5,8 @@ export default defineConfig({
     index: 'src/index.ts',
     provider: 'src/provider.ts',
     installer: 'src/installer.ts',
+    // The strutvane.commands module (package.json): the CLI imports it to find the commands.
+    commands: 'src/cli.ts',
   },
   format: 'esm',
   platform: 'node',

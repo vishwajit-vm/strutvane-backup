@@ -31,6 +31,7 @@ Encrypted backups for Strutvane apps (spatie/laravel-backup): the default databa
 | `src/retention.ts` | restic-style daily/weekly/monthly selection |
 | `src/manager.ts` | run, list, verify, clean, drill, restore, extract, status, health |
 | `src/commands.ts` | the `backup:*` commands |
+| `src/cli.ts` | the `strutvane.commands` module: the same commands, each booting the app, so `node strut` finds them (A-14) |
 | `src/provider.ts` | settings, commands, schedule, `BackupManagerToken` |
 | `src/installer.ts`, `src/install/*` | `node strut install:backup` |
 

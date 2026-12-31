@@ -1,5 +1,12 @@
 # @strutvane/backup
 
+## 0.1.1
+
+### Patch Changes
+
+- ff24d42: `node strut backup:run` (and every other `backup:*` command) no longer answers "Unknown command". The CLI only finds package commands through `strutvane.commands` in package.json, which was missing, so the documented commands and the scheduled nightly `backup:run`, `backup:clean` and `backup:drill` all failed. The package now ships that module; each command boots the app it runs in and shuts it down afterwards. A test compares the commands with every one the README, the code and the schedule name, so they can't drift apart again.
+- 67f351a: Help-text fixes. The archive ids in the `backup:verify`, `backup:restore` and `backup:extract` examples now have the real shape (`<yyyy-mm-dd-hhmmss>-<key id>-<16 hex>`; the old examples left out the key id, so the id check refused them), and a test checks every example id against the parser. `backup:run` now says archives go under an `APP_ENV` folder (`<path>/<name>/<environment>/<id>.svbak`). `backup:extract` and the `backup_extract_refused` hint no longer say an empty folder is fine: `--to` must name a folder that doesn't exist yet, as the code has always required. The README's restore guard now says plainly that an unset `APP_ENV` counts as production.
+
 ## 0.1.0
 
 ### Minor Changes
