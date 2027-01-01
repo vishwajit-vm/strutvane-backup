@@ -184,6 +184,16 @@ jobs:
       - name: No high or critical advisories in production dependencies
         run: npm audit --omit=dev --audit-level=high
 
+      # Every change users get adds a changeset, so CHANGELOG.md and the GitHub Release say in which
+      # version it shipped (ECOSYSTEM.md §6, docs/19 R5). Reads git history only (this job checks
+      # out every commit); no install. The base commit comes through env, never interpolated into
+      # the script. A release commit (`changeset version`) passes; dispatch and nightly runs skip.
+      - name: A changeset for every change that ships
+        env:
+          CHANGE_EVENT: ${{ github.event_name }}
+          CHANGE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: node .github/scripts/check-changeset.mjs
+
       # TruffleHog OSS (AGPL-3.0, free; gitleaks-action needs a paid licence for organisations).
       # The action pulls the scanner image by `version`, so the image is pinned by tag AND digest;
       # pinning only the action SHA would still run whatever "latest" is. Verified and unknown
