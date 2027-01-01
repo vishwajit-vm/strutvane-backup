@@ -11,7 +11,7 @@ Encrypted backups for a [Strutvane](https://github.com/vishwajit-vm/strutvane) a
 | Package | `@strutvane/backup` (0.1.0 on npm) |
 | Needs | `@strutvane/framework` `^0.4.0 \|\| ^0.5.0 \|\| ^0.6.0` (peer; `node strut install:backup` needs 0.5.0 or later, on 0.4 use `node strut add backup`); the database's client tools for PostgreSQL or MySQL/MariaDB |
 | Design | [`RFC.md`](./RFC.md) (archive format in §5, threat model in §14) |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## Install
 
@@ -198,3 +198,9 @@ npm run ci     # Biome → tsc → Vitest with coverage → tsdown
 ```
 
 SQLite suites always run. PostgreSQL and MySQL paths are covered by a stand-in tool (`test/fixtures/fake-tool.mjs`); the real-server suite (`test/servers.test.ts`: PostgreSQL 18, MySQL 8.4, MariaDB 11.4) runs with `BACKUP_TEST_DOCKER=1` (throwaway containers named `strutvane-backup-test-*`, the client tools run inside them), and otherwise skips with the reason.
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).

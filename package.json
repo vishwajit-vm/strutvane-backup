@@ -21,7 +21,11 @@
     "url": "git+https://github.com/vishwajit-vm/strutvane-backup.git"
   },
   "license": "MIT",
-  "author": "Vishwajit Mall",
+  "author": {
+    "name": "Vishwajit Mall",
+    "email": "vishwajitmall50@gmail.com",
+    "url": "https://github.com/vishwajitvm"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
