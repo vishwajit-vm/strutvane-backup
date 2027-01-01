@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { filesystem } from '@strutvane/framework'
 import type { FileListPage, StorageDisk, StoredFile } from '@strutvane/framework/contracts'
 import { describe, expect, it } from 'vitest'
 import { backupCommands } from '../src/commands.ts'
@@ -396,10 +397,11 @@ describe('status file failures', () => {
     const manager = new BackupManager({
       ...optionsOf(fx),
       storage: () => ({
+        ...optionsOf(fx).storage(),
         names: () => ['backups', 'local'],
         defaultDisk: 'local',
-        disk: (name?: string) => (name === 'backups' ? disk : fx.disk('local')),
-        forTenant: () => disk,
+        disk: (name?: string) => filesystem(name === 'backups' ? disk : fx.disk('local')),
+        forTenant: () => filesystem(disk),
         extend: () => undefined,
       }),
     })

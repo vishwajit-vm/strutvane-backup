@@ -8,6 +8,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { filesystem } from '@strutvane/framework'
 import type { StorageDisk } from '@strutvane/framework/contracts'
 import { describe, expect, it } from 'vitest'
 import { readArchive } from '../src/archive.ts'
@@ -46,7 +47,10 @@ function managerWithDisks(fx: Fx, disk: (name: string) => StorageDisk): BackupMa
   const options = optionsOf(fx)
   return new BackupManager({
     ...options,
-    storage: () => ({ ...options.storage(), disk: (name?: string) => disk(name ?? 'local') }),
+    storage: () => ({
+      ...options.storage(),
+      disk: (name?: string) => filesystem(disk(name ?? 'local')),
+    }),
   })
 }
 

@@ -143,6 +143,9 @@ export function backupCommands(deps: CommandDeps): AnyCommand[] {
       details:
         'Keeps the newest backup of each of the last retention.daily days, retention.weekly weeks and retention.monthly months; never the newest backup. --dry-run lists what would go.',
       examples: ['node strut backup:clean', 'node strut backup:clean --dry-run'],
+      // It honours --dry-run, so it says so: framework 0.6.2+ refuses --dry-run for commands
+      // that don't declare it (dry_run_unsupported). Older frameworks ignore the field.
+      supportsDryRun: true,
       async run(ctx) {
         const dryRun = ctx.globals.dryRun
         const { deleted, kept, ignored } = await run(() => manager().clean({ dryRun }))

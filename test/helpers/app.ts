@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Application, defineConfig, StorageManagerToken } from '@strutvane/framework'
+import { Application, defineConfig, filesystem, StorageManagerToken } from '@strutvane/framework'
 import type { AnyCommand } from '@strutvane/framework/console'
 import type { LogFields, Logger, LogLevel, StorageDisk } from '@strutvane/framework/contracts'
 import { type Clock, ClockToken, EventBusToken, LoggerToken } from '@strutvane/framework/core'
@@ -311,12 +311,18 @@ export function optionsOf(fx: Fx): ConstructorParameters<typeof BackupManager>[0
     config: (path) =>
       fx.app.configRepository.has(path) ? fx.app.configRepository.get(path) : undefined,
     basePath: fx.basePath,
+    // Framework 0.8's StorageManager hands out `Filesystem` views (RFC-0048); `filesystem()`
+    // wraps the test's disks the same way.
     storage: () => ({
       names: () => ['local', 'backups'],
       defaultDisk: 'local',
-      disk: (name?: string) => fx.disk(name ?? 'local'),
-      forTenant: () => fx.disk('local'),
+      disk: (name?: string) => filesystem(fx.disk(name ?? 'local')),
+      forTenant: () => filesystem(fx.disk('local')),
       extend: () => undefined,
+      // Members 0.8 added to StorageManager; the app's real manager answers them.
+      set: (disk) => fx.app.make(StorageManagerToken).set(disk),
+      build: (config, name) => fx.app.make(StorageManagerToken).build(config, name),
+      isPrivate: (name) => fx.app.make(StorageManagerToken).isPrivate(name),
     }),
     logger: fx.logger,
     emit: async (type, payload) => {

@@ -99,6 +99,8 @@ describe('backup:clean', () => {
       ids.push((await fx.manager.run()).archive.id)
     }
     await fx.disk().put('backups/shop/testing/keep-me.txt', 'not an archive')
+    // // The CLI passes --dry-run only to commands that declare it (framework 0.6.2+).
+    expect(fx.app.commands.find((c) => c.name === 'backup:clean')?.supportsDryRun).toBe(true)
     const dry = await fx.command('backup:clean', { globals: { dryRun: true } })
     expect(dry.outcome.data).toMatchObject({ deleted: [ids[1], ids[0]], kept: 2, dryRun: true })
     expect(await fx.manager.list()).toHaveLength(4)
