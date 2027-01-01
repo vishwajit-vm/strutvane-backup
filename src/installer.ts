@@ -38,6 +38,17 @@ const CONFIG = { specifier: './backup.ts', name: 'backup' }
  * @example
  * await runInstaller(installer, { projectRoot: '/srv/shop' })
  */
+/**
+ * The checklist the installer prints: what must be in place before the first backup, each with
+ * the step that provides it (README: Prerequisites).
+ */
+export const PREREQUISITES: readonly string[] = Object.freeze([
+  'Before the first backup:',
+  "  1. PostgreSQL or MySQL/MariaDB: install the database client tools, of the server's major version or newer, where node strut runs (pg_dump, pg_restore, psql, createdb, dropdb for PostgreSQL; PostgreSQL 18 needs pg_dump 18). In a create-strutvane Docker app that is the app container, and Debian's own postgresql-client is too old: use the PostgreSQL apt repository (apt.postgresql.org). Check with `pg_dump --version`. SQLite needs nothing.",
+  '  2. PostgreSQL with teams (row-level security): create a read-only backup role with BYPASSRLS and set BACKUP_DB_USERNAME / BACKUP_DB_PASSWORD (README: "PostgreSQL with tenancy: a backup role"); otherwise pg_dump refuses the tenant tables.',
+  '  3. The scheduled backups use withoutOverlapping(): run `node strut schedule:table` and `node strut migrate` once, or schedule:run stops with schedule_locks_unavailable.',
+])
+
 export const installer: DevkitInstaller = {
   name: '@strutvane/backup',
   description: 'Backups: config, a generated BACKUP_KEY and the provider',
@@ -85,6 +96,9 @@ export const installer: DevkitInstaller = {
     ctx.log.info(
       'BACKUP_KEY was generated in .env. Store a copy somewhere safe away from this server now: without it no backup can be restored.',
     )
+    // What a new app needs before its first backup (#26): the Docker app of create-strutvane
+    // had none of these, and each one failed at the first backup:run or schedule:run.
+    for (const line of PREREQUISITES) ctx.log.info(line)
     ctx.log.info(
       'Choose a backup disk on another machine (config/backup.ts disk), then run `node strut backup:run` and `node strut backup:drill`.',
     )

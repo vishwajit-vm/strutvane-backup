@@ -34,6 +34,11 @@ export interface EngineContext {
   readonly checkDrillRole?: boolean | undefined
   /** The parent environment tools are cut from (`process.env`; tests pass their own). */
   readonly parentEnv: Readonly<Record<string, string | undefined>>
+  /**
+   * The database server's major version, asked through the app's own connection (no client tool
+   * needed), or `undefined` when unknown. PostgreSQL checks `pg_dump` against it (#26).
+   */
+  readonly serverMajor?: (() => Promise<number | undefined>) | undefined
 }
 
 /**

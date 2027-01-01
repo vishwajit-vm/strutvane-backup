@@ -220,6 +220,57 @@ describe('PostgreSQL (stand-in tools)', () => {
     expect(restore?.sha256).toBe(dump)
   })
 
+  it('names the client tools and the version the server needs when pg_dump is missing (#26)', async () => {
+    const { manager } = await serverApp('pgsql')
+    const base = optionsByManager.get(manager)
+    if (base === undefined) throw new Error('no options')
+    const missing = new BackupManager({
+      ...base,
+      settings: {
+        ...base.settings,
+        tools: { ...base.settings.tools, pg_dump: ['strutvane-no-such-pg-dump'] },
+      },
+      serverMajor: async () => 18,
+    })
+    const error = await missing.run().catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'backup_tool_missing' })
+    const message = (error as Error).message
+    expect(message).toContain('strutvane-no-such-pg-dump was not found on PATH')
+    expect(message).toContain('The database server runs PostgreSQL 18.')
+    expect(message).toContain('version 18 or newer')
+    expect(message).toContain('postgresql-client-18')
+    expect(await missing.list()).toEqual([])
+  })
+
+  it('refuses a pg_dump older than the server before dumping, with the version to install (#26)', async () => {
+    const { manager, record } = await serverApp('pgsql', { pg_dump: 'v15' })
+    const base = optionsByManager.get(manager)
+    if (base === undefined) throw new Error('no options')
+    const old = new BackupManager({ ...base, serverMajor: async () => 18 })
+    const error = await old.run().catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'backup_tool_missing' })
+    expect((error as Error).message).toMatch(
+      /^pg_dump 15 is older than the PostgreSQL 18 server it must dump/,
+    )
+    // Only --version ran: nothing was dumped, nothing was written.
+    expect(
+      calls(record)
+        .filter((c) => c.tool === 'pg_dump')
+        .map((c) => c.args),
+    ).toEqual([['--version']])
+    expect(await old.list()).toEqual([])
+    // A server of the tool's own version (or an unknown one) is fine.
+    const same = new BackupManager({ ...base, serverMajor: async () => 15 })
+    expect((await same.run()).manifest.database).toMatchObject({ engine: 'pgsql' })
+    const unknown = new BackupManager({
+      ...base,
+      serverMajor: async () => {
+        throw new Error('no connection')
+      },
+    })
+    expect((await unknown.run()).manifest.database).toMatchObject({ engine: 'pgsql' })
+  })
+
   it('fails the run on a pg_dump error: scrubbed message, no archive', async () => {
     const { manager, fx } = await serverApp('pgsql', { pg_dump: 'fail' })
     const error = await manager.run().catch((e: unknown) => e)

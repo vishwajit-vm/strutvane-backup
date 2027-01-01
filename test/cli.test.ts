@@ -3,12 +3,19 @@
  * the installer and the schedule name. These tests read those texts, so a command documented or
  * scheduled later without being exported fails here instead of answering "Unknown command".
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Application } from '@strutvane/framework'
-import { type AnyCommand, commandProblems } from '@strutvane/framework/console'
+import {
+  type AnyCommand,
+  BUILTIN_COMMANDS,
+  commandProblems,
+  runCli,
+} from '@strutvane/framework/console'
 import { describe, expect, it } from 'vitest'
-import cliDefault, { bootedCommands, cliCommands } from '../src/cli.ts'
+import cliDefault, { BACKUP_EXIT, bootedCommands, cliCommands } from '../src/cli.ts'
+import { BackupError, type BackupErrorCode, HINTS } from '../src/errors.ts'
 import { backupApp } from './helpers/app.ts'
 
 const ROOT = join(import.meta.dirname, '..')
@@ -185,5 +192,48 @@ describe('strutvane.commands', () => {
       params: { detail: expect.stringContaining('enabled: true in config/backup.ts') },
     })
     expect(off.calls).toEqual(['boot', 'shutdown'])
+  })
+})
+
+describe('failures through node strut (#26)', () => {
+  it('prints every BackupError with its hint and the exit code of its kind, never "report the bug"', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'backup-cli-'))
+    try {
+      writeFileSync(join(root, 'strutvane.config.ts'), 'export default {}\n')
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'shop', private: true }))
+      for (const code of Object.keys(HINTS) as BackupErrorCode[]) {
+        const app = fakeApp()
+        const commands = bootedCommands(
+          () => [
+            {
+              name: 'backup:probe',
+              description: 'probe',
+              run: async () => {
+                throw new BackupError(code, `probe says ${code}.`)
+              },
+            },
+          ],
+          { load: async () => app.app },
+        )
+        let err = ''
+        const exit = await runCli({
+          argv: ['backup:probe'],
+          cwd: root,
+          builtins: [...BUILTIN_COMMANDS, ...commands],
+          streams: { stdout: () => undefined, stderr: (text) => (err += text) },
+        })
+        expect({ code, exit }).toEqual({ code, exit: BACKUP_EXIT[code] })
+        expect(err).toContain(`probe says ${code}.`)
+        expect(err).toContain(HINTS[code])
+        expect(err).not.toMatch(/Unexpected error|report the bug/)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('treats a missing or too-old client tool as a setup problem (exit 3)', () => {
+    expect(BACKUP_EXIT.backup_tool_missing).toBe(3)
+    expect(HINTS.backup_tool_missing).toContain("the database server's major version or newer")
   })
 })

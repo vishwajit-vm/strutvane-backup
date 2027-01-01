@@ -26,12 +26,12 @@ Encrypted backups for Strutvane apps (spatie/laravel-backup): the default databa
 | `src/manifest.ts` | Manifest type and validation, the entry path grammar |
 | `src/process.ts` | Tools: no shell, minimal env, scrubbed errors, tree kill |
 | `src/channel.ts` | Push → pull hand-off with backpressure (reader → restore tool) |
-| `src/database/*` | `target.ts` (which database, which credentials), `sqlite.ts`, `pgsql.ts`, `mysql.ts` |
+| `src/database/*` | `target.ts` (which database, which credentials), `sqlite.ts`, `pgsql.ts`, `mysql.ts`; `pg-version.ts` (a missing or older `pg_dump` than the server: the version to install, #26) |
 | `src/storage.ts` | Archive keys and ids, listing, storage entries |
 | `src/retention.ts` | restic-style daily/weekly/monthly selection |
 | `src/manager.ts` | run, list, verify, clean, drill, restore, extract, status, health |
 | `src/commands.ts` | the `backup:*` commands |
-| `src/cli.ts` | the `strutvane.commands` module: the same commands, each booting the app, so `node strut` finds them (A-14) |
+| `src/cli.ts` | the `strutvane.commands` module: the same commands, each booting the app, so `node strut` finds them (A-14); `BackupError` → `CliError` with an exit code by kind (`BACKUP_EXIT`, #26) |
 | `src/provider.ts` | settings, commands, schedule, `BackupManagerToken` |
 | `src/installer.ts`, `src/install/*` | `node strut install:backup` |
 

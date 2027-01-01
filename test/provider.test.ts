@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { checkIdempotent, runInstaller } from '@strutvane/framework/devkit'
 import { describe, expect, it } from 'vitest'
 import { CONFIG_PATH, CONFIG_SOURCE } from '../src/install/stubs.ts'
-import installerDefault, { installer } from '../src/installer.ts'
+import installerDefault, { installer, PREREQUISITES } from '../src/installer.ts'
 import { VERSION } from '../src/manager.ts'
 import providerDefault, { BackupManagerToken, BackupServiceProvider } from '../src/provider.ts'
 import { backupApp, tempDir } from './helpers/app.ts'
@@ -214,6 +214,21 @@ describe('installer', () => {
     expect(read(root, 'bootstrap/providers.ts')).toContain('BackupServiceProvider')
     expect(read(root, 'config/index.ts')).toContain("from './backup.ts'")
     expect(installerDefault).toBe(installer)
+  })
+
+  it('prints the prerequisites of the first backup: client tools and their version, the BYPASSRLS role, the lock table (#26)', async () => {
+    const result = await runInstaller(installer, { projectRoot: skeleton() })
+    const printed = result.messages.map((message) => message.message).join('\n')
+    for (const line of PREREQUISITES) expect(printed).toContain(line)
+    expect(printed).toMatch(/pg_dump 18/)
+    expect(printed).toMatch(/app container/)
+    expect(printed).toMatch(/BYPASSRLS/)
+    expect(printed).toMatch(/node strut schedule:table/)
+    // The README documents the same three steps.
+    const readme = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8')
+    expect(readme).toContain('### Prerequisites')
+    for (const step of ['pg_dump --version', 'BYPASSRLS', 'node strut schedule:table'])
+      expect(readme).toContain(step)
   })
 
   it('is idempotent and never replaces an existing key', async () => {

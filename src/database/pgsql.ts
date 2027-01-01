@@ -28,6 +28,7 @@ import {
   type EngineContext,
   toolArgv,
 } from './engine.ts'
+import { requireToolForServer, withPgToolHint } from './pg-version.ts'
 import type { DatabaseTarget } from './target.ts'
 
 const TENANT_COLUMN = /^[a-z_][a-z0-9_]{0,62}$/
@@ -162,7 +163,11 @@ export function parseChecks(output: string, tenancy: boolean): DrillCheck[] {
 /** The PostgreSQL driver. */
 export const pgsqlEngine: DatabaseEngineDriver = {
   async dump(context: EngineContext): Promise<Dump> {
-    const tool = await version(context, 'pg_dump')
+    // A missing or too-old pg_dump is a setup problem with a known fix: say which version of the
+    // client tools the server needs, before anything is written (#26).
+    const major = await context.serverMajor?.().catch(() => undefined)
+    const tool = await withPgToolHint('pg_dump', major, () => version(context, 'pg_dump'))
+    requireToolForServer('pg_dump', tool, major)
     const target = context.target
     const running = startTool({
       argv: [

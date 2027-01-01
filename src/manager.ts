@@ -82,6 +82,11 @@ export interface BackupManagerOptions {
   readonly engines?: Partial<Record<DatabaseEngine, DatabaseEngineDriver>>
   /** The environment tools are cut from (tests). Default `process.env`. */
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
+  /**
+   * The database server's major version (the provider asks the app's connection), so a missing or
+   * older `pg_dump` fails with the version to install (#26). Unknown: `undefined`.
+   */
+  readonly serverMajor?: () => Promise<number | undefined>
 }
 
 /**
@@ -368,6 +373,7 @@ export class BackupManager {
       drillTarget: drill,
       checkDrillRole: isProduction(this.#options.environment),
       parentEnv: this.#options.parentEnv ?? process.env,
+      serverMajor: this.#options.serverMajor,
     }
   }
 
