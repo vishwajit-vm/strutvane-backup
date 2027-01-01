@@ -77,12 +77,12 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "peerDependencies": {
-    "@strutvane/framework": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0"
+    "@strutvane/framework": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0 || ^0.8.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
     "@changesets/cli": "3.0.3",
-    "@strutvane/framework": "0.5.8",
+    "@strutvane/framework": "0.8.0",
     "@types/node": "24.19.2",
     "@vitest/coverage-v8": "5.1.0",
     "fast-check": "4.10.2",
@@ -104,8 +104,8 @@
     ],
     "kind": "package",
     "docs": "https://github.com/vishwajit-vm/strutvane-backup#readme",
-    "framework": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0",
-    "compat": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0",
+    "framework": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0 || ^0.8.0",
+    "compat": "^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0 || ^0.8.0",
     "commands": "./dist/commands.mjs",
     "installer": "./dist/installer.mjs",
     "installs": {
