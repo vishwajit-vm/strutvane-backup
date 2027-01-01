@@ -54,7 +54,7 @@ import {
 import { privateTempDir } from './temp.ts'
 
 /** This package's version (checked against package.json by a test). */
-export const VERSION = '0.1.3'
+export const VERSION = '0.1.4'
 
 const STATUS_FILE = 'status.json'
 const STATUS_MAX_BYTES = 65_536
