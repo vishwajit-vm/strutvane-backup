@@ -22,9 +22,16 @@
  *
  * @module
  */
-import { type Application, ServiceProvider, StorageManagerToken } from '@strutvane/framework'
+import {
+  type Application,
+  DatabaseConnectionToken,
+  ServiceProvider,
+  StorageManagerToken,
+} from '@strutvane/framework'
 import { ClockToken, EventBusToken, LoggerToken } from '@strutvane/framework/core'
+import { sql, unsafeRaw } from '@strutvane/framework/database'
 import { backupCommands } from './commands.ts'
+import { serverMajor } from './database/pg-version.ts'
 import { BackupError } from './errors.ts'
 import { BackupManager } from './manager.ts'
 import { type BackupSettings, CONFIG_KEY, resolveSettings } from './settings.ts'
@@ -108,12 +115,36 @@ export class BackupServiceProvider extends ServiceProvider {
         now: () => clock.now(),
         environment: app.environment,
         tenancy: tenancyOf(app),
+        serverMajor: () => postgresMajor(app),
       }),
     )
   }
 }
 
 export default BackupServiceProvider
+
+/**
+ * The PostgreSQL server's major version, through the app's own connection (no client tools
+ * needed), so a missing or older `pg_dump` can name the version to install (#26). `undefined` on
+ * another engine, without a connection, or when the query fails: the check is advice, never a
+ * reason to stop a backup that would otherwise work.
+ */
+async function postgresMajor(app: Application): Promise<number | undefined> {
+  if (!app.container.has(DatabaseConnectionToken)) return undefined
+  try {
+    const db = app.make(DatabaseConnectionToken)
+    if (db.grammar.dialect !== 'postgres') return undefined
+    const result = await db.run(
+      unsafeRaw(
+        'backup: read the server version for the pg_dump check',
+        sql`SELECT current_setting('server_version_num') AS v`,
+      ),
+    )
+    return serverMajor(result.rows[0]?.['v'])
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Refuse a backup disk that `config/filesystems.ts` marks public: the app serves public disks over

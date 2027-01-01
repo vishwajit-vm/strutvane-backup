@@ -22,6 +22,16 @@ node strut install:backup      # config/backup.ts, a generated BACKUP_KEY in .en
 
 The installer writes `config/backup.ts`, adds `BACKUP_KEY` (a fresh key, in `.env` only), `BACKUP_PREVIOUS_KEYS`, `BACKUP_DISK` and `BACKUP_ALLOW_RESTORE=false`, and the optional `BACKUP_DB_URL` and `BACKUP_DRILL_DB_URL` (empty), and lists `BackupServiceProvider` in `bootstrap/providers.ts`. Running it twice changes nothing, and it never replaces an existing `BACKUP_KEY`. Uninstalling removes `BACKUP_DISK`, `BACKUP_ALLOW_RESTORE`, `BACKUP_DB_URL` and `BACKUP_DRILL_DB_URL` from `.env` (note them first if you set the URLs), and keeps `BACKUP_KEY`, `BACKUP_PREVIOUS_KEYS`, the config file and every archive.
 
+### Prerequisites
+
+The installer prints this checklist too. Each item, if missing, stops the first backup:
+
+1. **The database client tools, of the server's major version or newer**, on the machine that runs `node strut` (see "What is backed up" for the list per engine). `pg_dump` can only dump a server of its own major version or older, so a PostgreSQL 18 server needs `pg_dump` 18: `backup:run` asks the server its version and refuses a missing or older `pg_dump` with the version to install (exit code 3, `backup_tool_missing`). Check with `pg_dump --version`.
+   - **In a `create-strutvane` Docker app** the tools go in the **app container** (where `node strut` runs), not the database container. The `node:24` image (Debian 12) has none, and Debian's own `postgresql-client` is version 15, too old for `postgres:18`. Add the PostgreSQL apt repository (apt.postgresql.org; the steps are on postgresql.org under Download → Linux → Debian) and install the matching client as root in the app container, for example `apt-get install -y postgresql-client-18`. An installation inside a running container is lost when it is recreated: put it in your image, or point `tools` at a client elsewhere.
+   - macOS: `brew install libpq` (then put its `bin` on `PATH`, or use `tools`). Windows: the PostgreSQL installer's "Command Line Tools".
+2. **PostgreSQL with teams:** a read-only backup role with `BYPASSRLS` (below, "PostgreSQL with tenancy: a backup role"). Without it `pg_dump` refuses the tenant tables.
+3. **The schedule's lock table:** the scheduled tasks use `withoutOverlapping()`, so run `node strut schedule:table` and `node strut migrate` once; otherwise `schedule:run` stops with `schedule_locks_unavailable`.
+
 > **Copy `BACKUP_KEY` somewhere safe, away from this server, now** (a password manager or a vault). Every archive is encrypted with it; without it no backup can be restored, and the day you need a backup is usually the day the server and its `.env` are gone.
 
 ## Use

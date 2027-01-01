@@ -25,7 +25,11 @@ function log(extra) {
 if (args.includes('--version')) {
   log({})
   const versions = {
-    pg_dump: 'pg_dump (PostgreSQL) 18.1',
+    // mode v15: Debian 12's own postgresql-client, older than a PostgreSQL 18 server (#26).
+    pg_dump:
+      mode === 'v15'
+        ? 'pg_dump (PostgreSQL) 15.10 (Debian 15.10-0+deb12u1)'
+        : 'pg_dump (PostgreSQL) 18.1',
     mysqldump:
       mode === 'mariadb'
         ? 'mysqldump from 11.4.4-MariaDB, client 10.19'

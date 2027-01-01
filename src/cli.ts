@@ -22,14 +22,19 @@
  *   shut down.
  * - **Backups are switched off** (`enabled: false`): `backup_disabled`, saying where to turn
  *   them on, instead of a container error.
+ * - **Any `BackupError`** (a missing `pg_dump`, a missing key, a refused restore, a tampered
+ *   archive) leaves as the framework's `CliError` with its message, its hint and an exit code by
+ *   kind ({@link BACKUP_EXIT}). Thrown as it was, the CLI printed it as "Unexpected error …
+ *   report the bug" (#26), which sent people to file bugs for a setup step.
  *
  * @module
  */
 import { type Application, loadApplication } from '@strutvane/framework'
 import type { AnyCommand } from '@strutvane/framework/console'
-import { CliError, EXIT } from '@strutvane/framework/console'
+import { CliError, EXIT, type ExitCode } from '@strutvane/framework/console'
 import { runWithoutTenant } from '@strutvane/framework/database'
 import { backupCommands } from './commands.ts'
+import { BackupError, type BackupErrorCode } from './errors.ts'
 import type { BackupManager } from './manager.ts'
 import { BackupManagerToken } from './tokens.ts'
 
@@ -67,6 +72,8 @@ export function bootedCommands(
           await loaded.boot()
           current = loaded
           return await runWithoutTenant(`node strut ${command.name}`, () => command.run(ctx))
+        } catch (error) {
+          throw asCliFailure(error)
         } finally {
           current = undefined
           // A failed or half-finished boot may hold connections too (framework releaseApp).
@@ -76,6 +83,56 @@ export function bootedCommands(
       },
     }),
   )
+}
+
+/**
+ * The exit code of each failure, by kind: 2 for what the command line asked (a refused restore or
+ * extract, an unknown archive id), 3 for a setup problem the message says how to fix (config,
+ * keys, missing or too-old client tools, as the framework does for config and env), and 1 for a
+ * run that failed (a tool error, storage, a damaged archive, a failed drill).
+ *
+ * @example
+ * BACKUP_EXIT.backup_tool_missing // 3
+ */
+export const BACKUP_EXIT: Readonly<Record<BackupErrorCode, ExitCode>> = Object.freeze({
+  backup_invalid_config: EXIT.VALIDATION,
+  backup_key_missing: EXIT.VALIDATION,
+  backup_key_invalid: EXIT.VALIDATION,
+  backup_key_reuses_app_key: EXIT.VALIDATION,
+  backup_key_unknown: EXIT.VALIDATION,
+  backup_tool_missing: EXIT.VALIDATION,
+  backup_tool_failed: EXIT.FAILURE,
+  backup_timeout: EXIT.FAILURE,
+  backup_aborted: EXIT.FAILURE,
+  backup_storage_failed: EXIT.FAILURE,
+  backup_database_unsupported: EXIT.VALIDATION,
+  backup_not_found: EXIT.USAGE,
+  backup_archive_invalid: EXIT.FAILURE,
+  backup_archive_tampered: EXIT.FAILURE,
+  backup_archive_mismatch: EXIT.FAILURE,
+  backup_archive_too_large: EXIT.VALIDATION,
+  backup_drill_failed: EXIT.FAILURE,
+  backup_restore_refused: EXIT.USAGE,
+  backup_restore_failed: EXIT.FAILURE,
+  backup_extract_refused: EXIT.USAGE,
+  backup_nothing_to_back_up: EXIT.VALIDATION,
+})
+
+/**
+ * `error` as the framework's `CliError` when it is a {@link BackupError}: the message, then the
+ * hint on its own line, with the exit code of its kind. Anything else is returned unchanged.
+ *
+ * @example
+ * asCliFailure(new BackupError('backup_tool_missing', 'pg_dump was not found on PATH.')) // CliError, exit 3
+ */
+export function asCliFailure(error: unknown): unknown {
+  if (!(error instanceof BackupError)) return error
+  return new CliError(error.code, {
+    exitCode: BACKUP_EXIT[error.code],
+    // The CLI prints `detail` for a code its catalog doesn't know (ours aren't in it).
+    params: { detail: `${error.message}\n  → ${error.hint}` },
+    cause: error,
+  })
 }
 
 /** The manager, or a clear error when backups are switched off (nothing is bound then). */

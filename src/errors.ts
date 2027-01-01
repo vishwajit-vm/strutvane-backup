@@ -55,7 +55,7 @@ export const HINTS: Readonly<Record<BackupErrorCode, string>> = Object.freeze({
   backup_key_unknown:
     'Put the key this archive was made with (its id is in the message) in BACKUP_PREVIOUS_KEYS.',
   backup_tool_missing:
-    'Install the database client tools on this machine, or point config/backup.ts tools.<name> at the program.',
+    "Install the database client tools, of the database server's major version or newer, on the machine that runs node strut (in a create-strutvane Docker app: inside the app container), or point config/backup.ts tools.<name> at the program. README: Prerequisites.",
   backup_tool_failed:
     'Read the tool output in the message: usually wrong credentials, a missing permission, or a server the tool version does not support.',
   backup_timeout: 'Raise timeoutMinutes in config/backup.ts, or find out why the dump is slow.',
