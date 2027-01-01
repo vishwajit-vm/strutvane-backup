@@ -70,7 +70,7 @@ export default defineConfig((env) => ({
 | SQLite | `VACUUM INTO ?` from a separate read connection (`node:sqlite`) into a private temp file, then `PRAGMA integrity_check` and per-table row counts on the copy | `VACUUM INTO` runs inside one read transaction, so the copy is a consistent snapshot even while the app writes (WAL or rollback journal). Copying the file bytes would not be. |
 | PostgreSQL | `pg_dump --format=custom --no-password`, streamed from stdout | Custom format: compressed, and `pg_restore` can choose `--clean`, `--no-owner` at restore time. pg_dump runs in one repeatable-read snapshot. |
 | MySQL / MariaDB | `mysqldump` / `mariadb-dump` `--single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces`, streamed | `--single-transaction` gives a consistent InnoDB snapshot without locking writers. |
-| Storage | For each configured disk and prefix: `disk.list()` pages, `disk.get()` streams, through the framework's disk API (local or any driver `@strutvane/files` adds) | Works for S3-compatible disks with no code change. The backup folder itself is always excluded. |
+| Storage | For each configured disk and prefix: `disk.list()` pages, `disk.get()` streams, through the framework's disk API (local or any driver `@strutvane/storage` adds) | Works for S3-compatible disks with no code change. The backup folder itself is always excluded. |
 
 The settings come from the same places the app uses (`config/database.ts` over `DB_*`, framework 0.4.2 `foundation/database.ts`), then `BACKUP_DB_*` or `DB_MIGRATION_*` credentials over them (§9).
 

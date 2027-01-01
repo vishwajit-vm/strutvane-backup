@@ -29,7 +29,7 @@ export default defineConfig((env) => ({
   /** The folder name under path/ on the disk (a slug of it). */
   name: env.string('APP_NAME', 'strutvane'),
   /** A private disk from config/filesystems.ts (a public disk stops the boot). Prefer a disk on
-   *  another machine (S3-compatible through @strutvane/files): a backup on the same server is
+   *  another machine (a cloud disk through @strutvane/storage): a backup on the same server is
    *  lost with it. */
   disk: env.string('BACKUP_DISK', 'local'),
   path: 'backups',

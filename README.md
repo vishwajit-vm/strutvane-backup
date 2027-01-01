@@ -57,7 +57,7 @@ Scheduled by default (`node strut schedule:run` from cron, as for every Strutvan
 | PostgreSQL | `pg_dump --format=custom`, streamed | `pg_dump`, and for drills `pg_restore`, `psql`, `createdb`, `dropdb` (the PostgreSQL client tools, same or newer major version than the server) |
 | MySQL / MariaDB | `mysqldump` / `mariadb-dump --single-transaction`, streamed | the client tools (`mysqldump`/`mysql` or `mariadb-dump`/`mariadb`) |
 
-Plus every file under the storage prefixes you list (`storage: { local: ['invoices', 'avatars'] }`; `''` is the whole disk), read through the framework's disk API, so S3-compatible disks from `@strutvane/files` work too. The backup folder itself is always left out. Tools that are not on `PATH` are configured as an argument array, never a shell string: `tools: { pg_dump: ['/usr/lib/postgresql/18/bin/pg_dump'] }`.
+Plus every file under the storage prefixes you list (`storage: { local: ['invoices', 'avatars'] }`; `''` is the whole disk), read through the framework's disk API, so S3-compatible disks from `@strutvane/storage` work too. The backup folder itself is always left out. Tools that are not on `PATH` are configured as an argument array, never a shell string: `tools: { pg_dump: ['/usr/lib/postgresql/18/bin/pg_dump'] }`.
 
 ## Configuration
 
