@@ -229,7 +229,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Tarball contents (no tests, fixtures, secrets or local map paths; engines; docs files)
+      - name: Tarball contents (no tests, fixtures, secrets or local map paths; engines; README, LICENSE, CHANGELOG.md)
         run: node .github/scripts/check-package.mjs
 
       - name: Pack the tarball that would be published

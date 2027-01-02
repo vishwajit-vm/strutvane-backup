@@ -10,11 +10,14 @@
 //   - env files, keys, .npmrc (secrets);
 //   - source maps whose `sourceRoot` or `sources` are absolute local paths (they leak the build
 //     machine's paths and break debuggers for users);
-//   - a missing README or LICENSE in the tarball, or a missing CHANGELOG.md in the repo;
+//   - a missing README, LICENSE or CHANGELOG.md in the tarball. npm adds README and LICENSE on
+//     its own but not the changelog, so a package.json `files` list must name CHANGELOG.md:
+//     upgrade steps live there, and people read them in node_modules or on npmjs.com
+//     (strutvane-tooling#25: four packages shipped without it);
 //   - `engines.node` below `>=24.3` (docs/19 R5).
 // publint and @arethetypeswrong/cli then run on the packed tarball in the CI job.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -50,6 +53,10 @@ export function checkPackFiles(paths) {
     problems.push('README is missing from the package')
   if (!paths.some((p) => /^licen[cs]e(?:\.|$)/i.test(p)))
     problems.push('LICENSE is missing from the package')
+  if (!paths.some((p) => /^changelog(?:\.|$)/i.test(p)))
+    problems.push(
+      'CHANGELOG.md is missing from the package: add "CHANGELOG.md" to package.json "files"',
+    )
   return problems
 }
 
@@ -118,8 +125,6 @@ function main() {
   for (const path of paths.filter((p) => p.endsWith('.map'))) {
     problems.push(...checkSourceMap(path, readFileSync(join(root, path), 'utf8')))
   }
-  if (!existsSync(join(root, 'CHANGELOG.md')))
-    problems.push('CHANGELOG.md is missing from the repo')
   if (problems.length > 0) {
     process.stderr.write(
       `Package contents (production readiness R5, hub docs/19):\n${problems.map((p) => `  - ${p}`).join('\n')}\n`,
